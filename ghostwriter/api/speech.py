@@ -13,6 +13,7 @@ the recording's size and type, the model, and the transcript by its hash only; a
 the transcript.
 """
 
+from collections.abc import Mapping
 from functools import partial
 from typing import Annotated, Final
 
@@ -83,17 +84,19 @@ async def _read(part: FilePart) -> bytearray:
 async def transcribe(
     request: Request,
     user: User,
-    op: Annotated[Operation, Depends(audited("ai_call", TRANSCRIBE))],
+    op: Annotated[Operation, Depends(audited("disclose", TRANSCRIBE, also=("ai_call",)))],
 ) -> TranscriptOut | JSONResponse:
     """Transcribe the multipart field ``file`` through the router's speech-to-text.
 
     A ``Content-Length`` past the route's cap is refused before this runs
-    (:mod:`ghostwriter.body_limit`).
+    (:mod:`ghostwriter.body_limit`). The recording goes to the router only once its disclosure is
+    recorded: unwritten, the request is the generic 500 and the router hears nothing.
 
     Args:
         request: The request, its body still unread.
         user: Who dictates.
-        op: ``ai_call`` / ``speech.transcribe``, recorded once the router answered or failed.
+        op: ``disclose`` / ``speech.transcribe`` to ``inference:asr``, recorded before the recording
+            goes; its child ``ai_call`` / ``speech.transcribe`` once the router answered or failed.
 
     Returns:
         The transcript; or 415 for a type not taken, 413 past :data:`MAX_RECORDING_BYTES`, 400 for
@@ -120,6 +123,7 @@ async def transcribe(
         return _refused(status.HTTP_400_BAD_REQUEST, EMPTY)
     model: ModelClient = request.app.state.model
     criteria = {"bytes": len(audio), "mime": mime}
+    await run_in_threadpool(op.record, criteria=criteria, recipient=ASR_RECIPIENT)
     try:
         transcript = await anyio.to_thread.run_sync(
             partial(
@@ -134,10 +138,22 @@ async def transcribe(
     except openai.OpenAIError as exc:
         logger.warning("A transcription failed: {}", type(exc).__name__)
         failed = AiCall(model_alias=model.whisper_model)
-        await run_in_threadpool(op.record, criteria=criteria, recipient=ASR_RECIPIENT, ai=failed, outcome="error")
+        await run_in_threadpool(_answered, op, criteria=criteria, ai=failed, outcome="error")
         return _refused(status.HTTP_502_BAD_GATEWAY, NOT_TRANSCRIBED)
     ai = AiCall(
         model_alias=model.whisper_model, model_id=transcript.model_id, output_sha256=sha256_text(transcript.text)
     )
-    await run_in_threadpool(op.record, criteria=criteria, recipient=ASR_RECIPIENT, ai=ai)
+    await run_in_threadpool(_answered, op, criteria=criteria, ai=ai, outcome="ok")
     return TranscriptOut(text=transcript.text)
+
+
+def _answered(op: Operation, *, criteria: Mapping[str, object], ai: AiCall, outcome: str) -> None:
+    """Record the router's answer to a recording, the child ``ai_call`` of its disclosure.
+
+    Args:
+        op: The dictation's operation, its disclosure written.
+        criteria: The recording's size and type.
+        ai: The model's provenance, with the transcript's hash once it answered.
+        outcome: ``ok``, or ``error`` when the router could not transcribe it.
+    """
+    op.child("ai_call", TRANSCRIBE, criteria=criteria, recipient=ASR_RECIPIENT, ai=ai, outcome=outcome)

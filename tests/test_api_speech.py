@@ -127,11 +127,26 @@ def test_the_recording_and_the_transcript_are_kept_nowhere(
         assert not kept.is_file() or b"OPUS-SENTINEL" not in kept.read_bytes()
     assert "Summe der Spalte B" not in audit_stream.getvalue()
     assert not any("OPUS-SENTINEL" in line or TEXT in line for line in logged)
-    [event] = _transcriptions(audit_stream)
+    [disclosed, event] = _transcriptions(audit_stream)
+    assert (disclosed["action"], disclosed["outcome"], disclosed["actor"]["user"]) == ("disclose", "ok", "user-a")
+    assert disclosed["recipient"] == "inference:asr" and disclosed.get("parent_event_id") is None
+    assert disclosed["criteria"] == {"bytes": 13, "mime": "audio/webm"} and "ai" not in disclosed
     assert event["ai"]["output_sha256"] == sha256_text("Summe der Spalte B") and event["recipient"] == "inference:asr"
     assert (event["action"], event["outcome"], event["actor"]["user"]) == ("ai_call", "ok", "user-a")
+    assert event["parent_event_id"] == disclosed["event_id"]
     assert event["ai"] == {"model_alias": WHISPER, "output_sha256": sha256_text(TEXT)}
     assert event["criteria"] == {"bytes": 13, "mime": "audio/webm"}
+
+
+def test_a_recording_whose_disclosure_cannot_be_recorded_never_reaches_the_router(
+    client: TestClient, fake_openai: FakeOpenAI, audit_stream: CapturedAuditStream
+) -> None:
+    """The audit fails closed: with the stream broken, the generic 500, and the router hears nothing."""
+    audit_stream.failing = True
+    r = _record(client)
+    audit_stream.failing = False
+    assert (r.status_code, r.json()) == (500, {"detail": "Request failed."})
+    assert fake_openai.transcriptions == []
 
 
 def test_the_served_model_is_recorded_when_the_router_names_it(
@@ -140,7 +155,7 @@ def test_the_served_model_is_recorded_when_the_router_names_it(
     """The SDK's result names no model; a router that adds one has it recorded as the event's ``model_id``."""
     fake_openai.transcript_model = "whisper-served"
     assert _record(client).status_code == 200
-    [event] = _transcriptions(audit_stream)
+    [_, event] = _transcriptions(audit_stream)
     assert event["ai"] == {"model_alias": WHISPER, "model_id": "whisper-served", "output_sha256": sha256_text(TEXT)}
 
 
@@ -182,7 +197,7 @@ def test_the_sdk_sends_the_recording_as_a_form_and_reads_a_model_the_router_adds
 def test_a_router_failure_is_502_and_recorded_as_an_error(
     client: TestClient, fake_openai: FakeOpenAI, audit_stream: CapturedAuditStream
 ) -> None:
-    """An unreachable router, or an answer without a transcript: 502, the call recorded with ``error``."""
+    """An unreachable router, or an answer without a transcript: 502, the disclosure ``ok``, its call ``error``."""
     fake_openai.transcript = openai.APIConnectionError(
         request=httpx2.Request("POST", "http://router.test/v1/audio/transcriptions")
     )
@@ -191,9 +206,10 @@ def test_a_router_failure_is_502_and_recorded_as_an_error(
     fake_openai.audio.transcriptions.create = lambda **_: Transcription.model_construct()
     r = _record(client)
     assert (r.status_code, r.json()) == NOT_TRANSCRIBED
-    failed = _transcriptions(audit_stream)
-    assert [(e["outcome"], e["ai"], e["criteria"]) for e in failed] == [
-        ("error", {"model_alias": WHISPER}, {"bytes": 13, "mime": "audio/webm"})
+    recorded = _transcriptions(audit_stream)
+    assert [(e["action"], e["outcome"], e.get("ai"), e["criteria"]) for e in recorded] == [
+        ("disclose", "ok", None, {"bytes": 13, "mime": "audio/webm"}),
+        ("ai_call", "error", {"model_alias": WHISPER}, {"bytes": 13, "mime": "audio/webm"}),
     ] * 2
 
 
