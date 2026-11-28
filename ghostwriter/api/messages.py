@@ -52,6 +52,7 @@ from typing_extensions import override
 
 from ghostwriter.agent.loop import (
     INTERNAL_ERROR,
+    NOT_STORED_ERROR,
     AgentLoop,
     ErrorEvent,
     ResultEvent,
@@ -354,6 +355,9 @@ class TurnStream:
             except Exception as exc:
                 logger.error("An answer's stream broke off: {}", type(exc).__name__)
                 yield sse_frame("error", {"code": "internal", "message": INTERNAL_ERROR})
+            if not self._outcome.stored:
+                # What was shown is gone on the next read: said, not left for the user to find.
+                yield sse_frame("error", {"code": "not_stored", "message": NOT_STORED_ERROR})
             for step in running.values():
                 yield sse_frame("step", step.model_copy(update={"status": "error"}).model_dump(mode="json"))
             final = sse_frame(

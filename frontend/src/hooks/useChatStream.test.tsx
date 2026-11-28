@@ -245,6 +245,24 @@ describe('useChatStream', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('The answer stopped: it could not be recorded.')
   })
 
+  it('says so when the answer it showed could not be saved, and keeps saying it once the chat is read again', async () => {
+    const { sse, finish } = serveChat(detail([]), detail([QUESTION, message({ id: 'm2', role: 'assistant' })]), 'messages')
+    renderWithClient(<StreamedConversation chatId="c1" config={CONFIG} reasoning={false} composer={controls} />)
+    const user = userEvent.setup()
+    await screen.findByText('Ask anything, or attach a document.')
+    await user.click(screen.getByRole('button', { name: 'Ask' }))
+
+    sse.push('token', { text: 'Summe: 42' })
+    await screen.findByText('Summe: 42')
+    sse.push('error', { code: 'not_stored', message: 'The answer could not be saved.' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('The answer could not be saved.')
+
+    finish()
+    // The stored answer is empty: the text is gone, the reason stays.
+    await waitFor(() => expect(screen.queryByText('Summe: 42')).not.toBeInTheDocument())
+    expect(screen.getByRole('alert')).toHaveTextContent('The answer could not be saved.')
+  })
+
   it('shows the files of a message sent without text in its bubble', async () => {
     const { calls, finish } = serveChat(
       detail([]),

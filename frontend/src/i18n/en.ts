@@ -149,6 +149,7 @@ export const en = {
   'error.audit': 'The answer stopped: it could not be recorded.',
   'error.internal': 'Something went wrong.',
   'error.context': 'This chat is too long for the model. Start a new chat or shorten your message.',
+  'error.not_stored': 'The answer could not be saved.',
 
   // retention note
   'retention.chats': 'Chats are deleted {days} days after they were started.',

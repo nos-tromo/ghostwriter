@@ -67,7 +67,13 @@ export const IDLE: StreamState = {
 /** How long a stream may go without a byte (the server sends a keep-alive every 15 s) before it is given up. */
 export const STREAM_IDLE_MS = 60_000
 
-const ERROR_CODES: ReadonlySet<string> = new Set<ErrorFrame['code']>(['model', 'audit', 'internal', 'context'])
+const ERROR_CODES: ReadonlySet<string> = new Set<ErrorFrame['code']>([
+  'model',
+  'audit',
+  'internal',
+  'context',
+  'not_stored',
+])
 const NOTICE_CODES: ReadonlySet<string> = new Set<NoticeCode>([
   'answer_cut',
   'document_partial',

@@ -15,6 +15,7 @@ const ERROR_KEYS: Record<ErrorFrame['code'], keyof Strings> = {
   audit: 'error.audit',
   internal: 'error.internal',
   context: 'error.context',
+  not_stored: 'error.not_stored',
 }
 
 /** The refusals a send, a regenerate or a continue names by their code. */
