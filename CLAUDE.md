@@ -282,7 +282,8 @@ the sweep. Never add workers or replicas.
    and none after `tools_unavailable`; an `error` is last. `final` carries `context_estimate`, the estimated tokens
    of the next prompt, as stored with the answer (`null` for a turn stopped
    before it began). A stop or a disconnect sets the turn's event: the call in
-   flight finishes and is stored, and no further round starts.
+   flight finishes and is stored, and no further round starts. The turn keeps
+   its thread until then (`sse.aiter_sync_gen` never cancels its awaiter).
 6. Every `ChatStore` method is one short transaction that returns schema
    objects. File marks set how long content derived from a file may live
    (`store.py` docstring); the daily sweep (`retention.py`) deletes by the same

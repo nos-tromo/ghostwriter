@@ -9,6 +9,7 @@ stream that is quiet a while.
 
 import asyncio
 import json
+import threading
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from typing import Any, Final
 
@@ -22,6 +23,9 @@ STREAM_DISCONNECT_POLL_INTERVAL_S: Final = 1.0
 KEEPALIVE_INTERVAL_S: Final = 15.0
 #: An SSE comment: no frame, and every reader skips it.
 KEEPALIVE: Final = ": keep-alive\n\n"
+
+#: The generators' threads still running or waiting for one, some after their stream has ended.
+_PUMPS: set[asyncio.Task[None]] = set()
 
 
 def sse_frame(event: str, data: Mapping[str, Any]) -> str:
@@ -57,9 +61,12 @@ async def aiter_sync_gen(
             the blocking generator. A factory (not the generator itself) is
             used so construction also happens off the loop.
         request (Request | None): Optional request polled for client
-            disconnect; when disconnected the worker-awaiter is cancelled and
-            iteration stops. The worker thread cannot be force-killed, so it
-            runs to completion and its remaining output is discarded.
+            disconnect; when disconnected iteration stops. The worker thread
+            cannot be force-killed, so it runs to completion, its remaining
+            output discarded, and holds its limiter's thread until then: its
+            awaiter is never cancelled, as a cancel would give the thread back
+            while it still runs. A generator whose stream ended before it had a
+            thread never starts.
         limiter (CapacityLimiter | None): The limiter whose threads the
             generator runs on; ``None`` for the shared default pool.
         feed (Callable[[Callable[[Any], None]], None] | None): Called once,
@@ -74,9 +81,14 @@ async def aiter_sync_gen(
     """
     queue: asyncio.Queue[Any] = asyncio.Queue()
     loop = asyncio.get_running_loop()
+    gone = threading.Event()
 
     def _safe_put(item: Any) -> None:
-        """Enqueue an item from the worker thread, tolerating a closed loop."""
+        """Enqueue an item from the worker thread, tolerating a closed loop; once the stream has ended, drop it."""
+        if gone.is_set():
+            if isinstance(item, Exception):
+                logger.warning("A stream's generator failed after its stream ended: {}", type(item).__name__)
+            return
         try:
             loop.call_soon_threadsafe(queue.put_nowait, item)
         except Exception as exc:
@@ -85,7 +97,9 @@ async def aiter_sync_gen(
             logger.warning("Could not enqueue stream item (loop unavailable): {}", exc)
 
     def _pump() -> None:
-        """Iterate the blocking generator, forwarding items then a sentinel."""
+        """Iterate the blocking generator, forwarding items then a sentinel; never start it for a stream ended."""
+        if gone.is_set():
+            return
         try:
             for item in gen_factory():
                 _safe_put(item)
@@ -96,6 +110,9 @@ async def aiter_sync_gen(
     if feed is not None:
         feed(_safe_put)
     task = asyncio.create_task(to_thread.run_sync(_pump, limiter=limiter))
+    # Held here until it ends: the loop keeps only a weak reference to a task, and this one outlives the stream.
+    _PUMPS.add(task)
+    task.add_done_callback(_PUMPS.discard)
     last = loop.time()
     try:
         while True:
@@ -118,5 +135,4 @@ async def aiter_sync_gen(
             last = loop.time()
             yield item
     finally:
-        if not task.done():
-            task.cancel()
+        gone.set()
