@@ -27,6 +27,7 @@ from tests.fakes import (
     FakeOpenAI,
     Round,
     call_chunk,
+    finish_chunk,
     reasoning_chunk,
     text_chunk,
     usage_chunk,
@@ -190,6 +191,32 @@ def test_with_reasoning_a_reply_without_a_close_tag_is_released_at_the_end(setti
     rounds = stream_round(model, MSGS, tools=[], headers=H, cancel=threading.Event(), reasoning=True)
     assert next(rounds) == TextDelta("Summe: 42") and fake.streams[0].sent == 3
     assert list(rounds) == [RoundDone("Summe: 42", [], None, SERVED_MODEL, 812, 40, False)]
+
+
+def test_with_reasoning_a_reply_cut_at_its_cap_before_a_close_tag_shows_nothing_it_held(
+    settings: Settings, loguru_caplog: pytest.LogCaptureFixture
+) -> None:
+    """Held content cut at the cap may be reasoning the template opened: dropped, as on a stop, and said in the log."""
+    model, _ = _model(
+        settings,
+        [
+            text_chunk("Der Nutzer fragt"),
+            text_chunk(" nach B."),
+            finish_chunk("length"),
+            usage_chunk(812, 9, SERVED_MODEL),
+        ],
+    )
+    events = list(stream_round(model, MSGS, tools=[], headers=H, cancel=threading.Event(), reasoning=True))
+    assert events == [RoundDone("", [], "length", SERVED_MODEL, 812, 9, False)]
+    assert "reasoning parser" in loguru_caplog.text and "Der Nutzer" not in loguru_caplog.text
+
+
+def test_with_reasoning_a_reply_cut_at_its_cap_after_its_close_tag_keeps_its_answer(settings: Settings) -> None:
+    """Once the think block has closed, what follows is the answer, cut at the cap or not."""
+    model, _ = _model(settings, [text_chunk("Erst B.</think>Summe: "), text_chunk("4"), finish_chunk("length")])
+    events = list(stream_round(model, MSGS, tools=[], headers=H, cancel=threading.Event(), reasoning=True))
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == "Summe: 4"
+    assert events[-1] == RoundDone("Summe: 4", [], "length", SERVED_MODEL, None, None, False)
 
 
 class _SetAfter(threading.Event):

@@ -106,6 +106,15 @@ class ReasoningStripper:
         """
         return "\n".join(part for part in (*self._paired, self._dangling, self._unclosed) if part) or None
 
+    @property
+    def holding(self) -> bool:
+        """Return whether content is held waiting for the close tag of a reply that may open in reasoning.
+
+        Returns:
+            bool: Whether some is held.
+        """
+        return self._state == "held" and bool(self._buffer.strip())
+
     def feed(self, text: str) -> str:
         """Accept the next piece of the reply.
 
@@ -129,16 +138,26 @@ class ReasoningStripper:
         self._state = "text"
         return self._drain()
 
-    def flush(self) -> str:
+    def flush(self, *, cut: bool = False) -> str:
         """Release what is still held once the reply has ended.
 
-        A reply still waiting for a close tag never opened in reasoning, so its held content is
-        read as text; a block left open is reasoning; a tail that never became a tag is text;
-        trailing whitespace is dropped.
+        A reply that ended of itself still waiting for a close tag never opened in reasoning, so
+        its held content is read as text; one cut off at its token cap may have been cut inside
+        the block the template opened, so its held content is reasoning, as on a stop. A block
+        left open is reasoning; a tail that never became a tag is text; trailing whitespace is
+        dropped.
+
+        Args:
+            cut (bool): Whether the reply was cut off at its token cap.
 
         Returns:
             str: The visible text that remained.
         """
+        if cut and self._state == "held":
+            self._unclosed = self._buffer.strip()
+            self._buffer = self._space = ""
+            self._state = "think"
+            return ""
         out = self.cancel_open_reasoning()
         if self._state == "think":
             self._unclosed = (self._think + self._buffer).strip()
