@@ -205,8 +205,11 @@ class ChatDetail(BaseModel):
         chat: The chat.
         messages: Its messages, in order.
         pending_attachments: Files attached and not yet sent with a message.
+        answering: Whether a turn holds the chat, read at the time of the read and never stored: once it is
+            ``False``, the answer it wrote is stored.
     """
 
     chat: ChatOut
     messages: list[MessageOut]
     pending_attachments: list[AttachmentOut]
+    answering: bool = False

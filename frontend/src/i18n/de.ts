@@ -153,6 +153,7 @@ export const de: Strings = {
   'error.internal': 'Etwas ist schiefgelaufen.',
   'error.context': 'Dieser Chat ist zu lang für das Modell. Beginnen Sie einen neuen Chat oder kürzen Sie Ihre Nachricht.',
   'error.not_stored': 'Die Antwort konnte nicht gespeichert werden.',
+  'error.lost': 'Die Verbindung ist abgebrochen. Die Antwort wird so weit gezeigt, wie sie gespeichert wurde.',
 
   // retention note
   'retention.chats': 'Chats werden {days} Tage nach ihrem Beginn gelöscht.',

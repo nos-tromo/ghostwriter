@@ -150,6 +150,7 @@ export const en = {
   'error.internal': 'Something went wrong.',
   'error.context': 'This chat is too long for the model. Start a new chat or shorten your message.',
   'error.not_stored': 'The answer could not be saved.',
+  'error.lost': 'The connection was lost. The answer is shown as far as it was saved.',
 
   // retention note
   'retention.chats': 'Chats are deleted {days} days after they were started.',

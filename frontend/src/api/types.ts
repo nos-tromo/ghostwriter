@@ -103,6 +103,8 @@ export interface ChatDetail {
   chat: ChatOut
   messages: MessageOut[]
   pending_attachments: AttachmentOut[]
+  /** Whether an answer is still being written in the chat; once false, it is stored. */
+  answering: boolean
 }
 
 /** What the SPA needs to know of this deployment (`ConfigOut`). */

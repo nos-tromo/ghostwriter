@@ -284,7 +284,10 @@ the sweep. Never add workers or replicas.
    of the next prompt, as stored with the answer (`null` for a turn stopped
    before it began). A stop or a disconnect sets the turn's event: the call in
    flight finishes and is stored, and no further round starts. The turn keeps
-   its thread until then (`sse.aiter_sync_gen` never cancels its awaiter).
+   its thread until then (`sse.aiter_sync_gen` never cancels its awaiter), and
+   the chat read's `answering` holds until the answer is stored: a stream cut
+   off after `start` keeps its draft and reads the chat until then
+   (`ChatStreams.settle`, at most `SETTLE_MS`).
 6. Every `ChatStore` method is one short transaction that returns schema
    objects. File marks set how long content derived from a file may live
    (`store.py` docstring); the daily sweep (`retention.py`) deletes by the same

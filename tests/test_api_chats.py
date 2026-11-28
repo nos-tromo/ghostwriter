@@ -122,7 +122,7 @@ def test_new_rename_and_list(client: TestClient) -> None:
     assert renamed.status_code == 200 and renamed.json()["title"] == "Q3 Zahlen"
     assert _ids(client) == [first["id"], second]
     detail = client.get(f"/api/chats/{first['id']}", headers=as_user())
-    assert detail.json() == {"chat": renamed.json(), "messages": [], "pending_attachments": []}
+    assert detail.json() == {"chat": renamed.json(), "messages": [], "pending_attachments": [], "answering": False}
 
 
 @pytest.mark.parametrize("title", ["", "   ", "x" * 201])
@@ -157,6 +157,19 @@ def test_reading_a_chat_serves_its_messages_and_counts_them(
     event = events(audit_stream)[-1]
     assert (event["action"], event["operation"]) == ("query", "chat.read")
     assert event["target"] == {"kind": "chat", "ids": [cid]} and event["criteria"] == {**NO_COUNTS, "messages": 1}
+
+
+def test_reading_a_chat_says_whether_its_answer_is_still_being_written(client: TestClient) -> None:
+    """``answering`` holds while a turn has the chat, so a reader that lost the stream knows when it was stored."""
+    cid = _new(client)
+    turns = _state(client).turns
+    assert client.get(f"/api/chats/{cid}", headers=as_user()).json()["answering"] is False
+    claim = turns.begin(cid)
+    try:
+        assert client.get(f"/api/chats/{cid}", headers=as_user()).json()["answering"] is True
+    finally:
+        turns.end(cid, claim)
+    assert client.get(f"/api/chats/{cid}", headers=as_user()).json()["answering"] is False
 
 
 def test_deleting_records_first_then_workbench_then_rows(
