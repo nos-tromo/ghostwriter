@@ -428,7 +428,14 @@ def stream_round(
         stream.close()
     calls: list[ToolCall] = []
     if not stopped:
-        tail = lead.give(reader.flush())
+        cut = finish_reason == "length"
+        holding = cut and reader.holding
+        tail = lead.give(reader.flush(cut=cut))
+        if holding:
+            logger.warning(
+                "A reasoning round reached its token cap before its think block closed; what it held is dropped. "
+                "Is the router's reasoning parser on?"
+            )
         if tail:
             shown.append(tail)
             yield TextDelta(tail)

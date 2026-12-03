@@ -15,6 +15,7 @@ const ERROR_KEYS: Record<ErrorFrame['code'], keyof Strings> = {
   audit: 'error.audit',
   internal: 'error.internal',
   context: 'error.context',
+  not_stored: 'error.not_stored',
 }
 
 /** The refusals a send, a regenerate or a continue names by their code. */
@@ -34,6 +35,7 @@ function FailureLine({ failure }: { failure: StreamFailure }) {
   const t = useT()
   let key: keyof Strings | undefined
   if (failure.kind === 'answer') key = ERROR_KEYS[failure.code]
+  else if (failure.kind === 'lost') key = 'error.lost'
   else if (failure.error instanceof ApiError && failure.error.code !== null) key = REFUSAL_KEYS[failure.error.code]
   if (key === undefined) {
     return <RequestError error={failure.kind === 'request' ? failure.error : null} className="text-sm text-danger" />

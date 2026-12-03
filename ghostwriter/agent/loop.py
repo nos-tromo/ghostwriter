@@ -177,6 +177,8 @@ MODEL_ERROR = "The model did not answer."
 CONTEXT_ERROR: Final = "This chat is too long for the model."
 #: What the user is told when anything else broke the answer.
 INTERNAL_ERROR = "The answer could not be finished."
+#: What the user is told when the answer was shown but could not be stored.
+NOT_STORED_ERROR: Final = "The answer could not be saved."
 #: The router's statuses for a request it may have refused for its images; such a round is sent once more without.
 REFUSED_IMAGE_STATUSES: Final = frozenset({400, 413, 422})
 #: The router's statuses for a request it may have refused for its ``tool_choice`` ``required``.
@@ -262,11 +264,12 @@ class ErrorEvent:
     """Why the answer ended early.
 
     Attributes:
-        code: ``model``, ``audit``, ``internal``, or ``context``: the router refused a round for its length.
+        code: ``model``, ``audit``, ``internal``, ``context`` (the router refused a round for its length), or
+            ``not_stored`` (the answer could not be stored: what was shown is gone on the next read).
         message: What the user is told.
     """
 
-    code: Literal["model", "audit", "internal", "context"]
+    code: Literal["model", "audit", "internal", "context", "not_stored"]
     message: str
 
 
@@ -280,9 +283,11 @@ class TurnOutcome:
     Attributes:
         context_estimate: The estimated tokens of the prompt after this answer, as stored with it; ``None`` when
             the turn ended before it began or the estimate failed.
+        stored: Whether the answer was stored; ``False`` once its store failed, so what was shown is not kept.
     """
 
     context_estimate: int | None = None
+    stored: bool = True
 
 
 class TurnAudit(Protocol):
@@ -706,12 +711,14 @@ class AgentLoop:
         """Answer a message, or go on with its answer for a continued turn.
 
         The answer's text, its notices and the estimate of the next prompt are stored when the run ends, however
-        it ends; a continuation that never began, which read nothing of the answer, stores nothing.
+        it ends; a continuation that never began, which read nothing of the answer, stores nothing. A store that
+        fails is logged and told to the caller through ``outcome``, never raised over the turn.
 
         Args:
             turn: The message.
             audit: Where disclosures and model rounds are recorded.
-            outcome: Filled with the estimate when the run ends; ``None`` keeps it for the store alone.
+            outcome: Filled with the estimate, and whether the answer was stored, when the run ends; ``None`` keeps
+                them for the store alone.
 
         Yields:
             TurnEvent: Text, steps, cards and notices as they come, each notice also kept in the answer's
@@ -738,15 +745,20 @@ class AgentLoop:
                 outcome.context_estimate = estimate
             # A continuation's messages exist once it has read the answer; before, storing would empty the answer.
             if not turn.continued or message.next_prompt is not None:
-                self._store_answer(turn, message, estimate)
+                stored = self._store_answer(turn, message, estimate)
+                if outcome is not None:
+                    outcome.stored = stored
 
-    def _store_answer(self, turn: Turn, message: _Progress, context_estimate: int | None) -> None:
+    def _store_answer(self, turn: Turn, message: _Progress, context_estimate: int | None) -> bool:
         """Store the answer's text, its notices and its estimate; a failure is logged, never raised over the turn.
 
         Args:
             turn: The message.
             message: The answer: its base and everything shown, and every notice told, stored without its name.
             context_estimate: The estimated tokens of the next prompt, or ``None``.
+
+        Returns:
+            Whether it was stored.
         """
         try:
             self._store.finish_assistant_message(
@@ -757,6 +769,8 @@ class AgentLoop:
             )
         except Exception as exc:
             logger.error("An answer could not be stored: {}", type(exc).__name__)
+            return False
+        return True
 
     def _left(self, message: _Progress) -> float:
         """Return the seconds left of the message's wall.

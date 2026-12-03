@@ -1,6 +1,6 @@
 import { createContext, use, useEffect, useState, type ReactNode } from 'react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { stopChat } from '../api/chats'
+import { getChat, stopChat } from '../api/chats'
 import { ApiError } from '../api/client'
 import { SseIdle, streamSse } from '../api/sse'
 import type {
@@ -30,9 +30,14 @@ export interface DraftAnswer {
 }
 
 /** Why the last answer ended early (`answer`, an `error` frame or a stream cut
- *  off), or never started (`request`); kept in view until the next one. What an
- *  answer says about itself is not kept here: the stored answer carries it. */
-export type StreamFailure = { kind: 'answer'; code: ErrorFrame['code'] } | { kind: 'request'; error: unknown }
+ *  off before the server took it; `lost`, a stream cut off after it did, its
+ *  answer shown as the server stored it), or never started (`request`); kept in
+ *  view until the next one. What an answer says about itself is not kept here:
+ *  the stored answer carries it. */
+export type StreamFailure =
+  | { kind: 'answer'; code: ErrorFrame['code'] }
+  | { kind: 'lost' }
+  | { kind: 'request'; error: unknown }
 
 /** The message being sent, as its bubble shows it: its text and the files it binds. */
 export type PendingMessage = Pick<MessageOut, 'content' | 'attachments'>
@@ -66,8 +71,19 @@ export const IDLE: StreamState = {
 
 /** How long a stream may go without a byte (the server sends a keep-alive every 15 s) before it is given up. */
 export const STREAM_IDLE_MS = 60_000
+/** How long a stream cut off after the server took it waits for its answer to be stored: past a tool call in
+ *  flight (workbench's 150 s), which the server lets finish. */
+export const SETTLE_MS = 180_000
+/** The waits between two reads of a chat whose answer is not stored yet; the last repeats. */
+const SETTLE_WAITS_MS: readonly number[] = [1_000, 2_000, 4_000, 5_000]
 
-const ERROR_CODES: ReadonlySet<string> = new Set<ErrorFrame['code']>(['model', 'audit', 'internal', 'context'])
+const ERROR_CODES: ReadonlySet<string> = new Set<ErrorFrame['code']>([
+  'model',
+  'audit',
+  'internal',
+  'context',
+  'not_stored',
+])
 const NOTICE_CODES: ReadonlySet<string> = new Set<NoticeCode>([
   'answer_cut',
   'document_partial',
@@ -245,6 +261,12 @@ export class ChatStreams {
     if (draft.error) failure = { kind: 'answer', code: draft.error }
     // Refused with a status, never begun: a cut connection may have been taken.
     const taken = !(failure?.kind === 'request' && failure.error instanceof ApiError)
+    // Cut off after the server took the answer (`start` came): its turn runs on there, and stores the answer
+    // only as it ends; the draft stays in view, the chat busy, until it has.
+    if (!finished && taken && entry.state.stored !== null) {
+      if (!draft.error) failure = { kind: 'lost' }
+      await this.settle(chatId)
+    }
 
     // What the server stored, even of an answer cut short: the chat with its
     // messages, and the list, which a new answer or a regenerate reorders.
@@ -256,6 +278,25 @@ export class ChatStreams {
     if (failure) this.ended.set(chatId, { ...IDLE, failure })
     this.emit(chatId)
     return taken
+  }
+
+  /**
+   * Read the chat until the server says no answer is being written in it any more, which it says only once the
+   * answer is stored: at once, then after 1 s, 2 s and 4 s, then every 5 s, for at most `SETTLE_MS`. A read that
+   * fails counts as one still being written. Each read is an audited `chat.read`, hence the waits and the bound.
+   */
+  private async settle(chatId: string): Promise<void> {
+    const began = Date.now()
+    for (let attempt = 0; ; attempt++) {
+      try {
+        if (!(await getChat(chatId)).answering) return
+      } catch {
+        // The server may be out of reach a while: read again.
+      }
+      const wait = SETTLE_WAITS_MS[Math.min(attempt, SETTLE_WAITS_MS.length - 1)]
+      if (Date.now() - began + wait > SETTLE_MS) return
+      await new Promise((resolve) => setTimeout(resolve, wait))
+    }
   }
 
   /** Ask the server to stop the chat's answer; if it cannot be asked, close the connection, which stops it too. */

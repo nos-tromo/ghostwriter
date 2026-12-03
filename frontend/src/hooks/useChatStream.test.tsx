@@ -245,6 +245,24 @@ describe('useChatStream', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('The answer stopped: it could not be recorded.')
   })
 
+  it('says so when the answer it showed could not be saved, and keeps saying it once the chat is read again', async () => {
+    const { sse, finish } = serveChat(detail([]), detail([QUESTION, message({ id: 'm2', role: 'assistant' })]), 'messages')
+    renderWithClient(<StreamedConversation chatId="c1" config={CONFIG} reasoning={false} composer={controls} />)
+    const user = userEvent.setup()
+    await screen.findByText('Ask anything, or attach a document.')
+    await user.click(screen.getByRole('button', { name: 'Ask' }))
+
+    sse.push('token', { text: 'Summe: 42' })
+    await screen.findByText('Summe: 42')
+    sse.push('error', { code: 'not_stored', message: 'The answer could not be saved.' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('The answer could not be saved.')
+
+    finish()
+    // The stored answer is empty: the text is gone, the reason stays.
+    await waitFor(() => expect(screen.queryByText('Summe: 42')).not.toBeInTheDocument())
+    expect(screen.getByRole('alert')).toHaveTextContent('The answer could not be saved.')
+  })
+
   it('shows the files of a message sent without text in its bubble', async () => {
     const { calls, finish } = serveChat(
       detail([]),
@@ -659,5 +677,83 @@ describe('a stream that goes silent', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong.')
     // The chat is free: the composer may send again.
     expect(screen.getByRole('button', { name: 'Ask' })).toBeEnabled()
+  })
+})
+
+describe('a stream cut off after the server took the answer', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('keeps the draft and the chat busy until the server has stored the answer, then shows it and says so', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const sse = sseStream()
+    let phase: 'before' | 'running' | 'stored' = 'before'
+    const running = { ...detail([QUESTION, message({ id: 'm2', role: 'assistant' })]), answering: true }
+    const calls = serve({
+      'GET /ghostwriter/api/chats/c1': () =>
+        json(phase === 'before' ? detail([]) : phase === 'running' ? running : detail([QUESTION, ANSWER])),
+      'GET /ghostwriter/api/chats': [CHAT],
+      'POST /ghostwriter/api/chats/c1/messages': () => sse.response(),
+    })
+    let registry!: ChatStreams
+    renderWithClient(
+      <>
+        <RegistryProbe onStreams={(r) => (registry = r)} />
+        <StreamedConversation chatId="c1" config={CONFIG} reasoning={false} composer={controls} />
+      </>,
+    )
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    await screen.findByText('Ask anything, or attach a document.')
+    phase = 'running'
+    await user.click(screen.getByRole('button', { name: 'Ask' }))
+    sse.push('start', { message_id: 'm2', user_message_id: 'm1' })
+    sse.push('token', { text: 'Summe' })
+    await screen.findByText('Summe')
+
+    // Cut off: the server's turn runs on until its answer is stored, and the view waits for it.
+    sse.end()
+    await vi.advanceTimersByTimeAsync(3_500)
+    expect(callsTo(calls, 'GET', '/ghostwriter/api/chats/c1').length).toBeGreaterThanOrEqual(3)
+    expect(registry.running()).toEqual(['c1'])
+    expect(screen.getByText('Summe')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    phase = 'stored'
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(await screen.findByText('Summe: 42')).toBeInTheDocument()
+    expect(registry.running()).toEqual([])
+    expect(screen.getByRole('alert')).toHaveTextContent('The connection was lost. The answer is shown as far as it was saved.')
+  })
+
+  it('gives up waiting after three minutes and shows what the server has stored so far', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const sse = sseStream()
+    let phase: 'before' | 'running' = 'before'
+    const running = { ...detail([QUESTION, message({ id: 'm2', role: 'assistant' })]), answering: true }
+    serve({
+      'GET /ghostwriter/api/chats/c1': () => json(phase === 'before' ? detail([]) : running),
+      'GET /ghostwriter/api/chats': [CHAT],
+      'POST /ghostwriter/api/chats/c1/messages': () => sse.response(),
+    })
+    let registry!: ChatStreams
+    renderWithClient(
+      <>
+        <RegistryProbe onStreams={(r) => (registry = r)} />
+        <StreamedConversation chatId="c1" config={CONFIG} reasoning={false} composer={controls} />
+      </>,
+    )
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    await screen.findByText('Ask anything, or attach a document.')
+    phase = 'running'
+    await user.click(screen.getByRole('button', { name: 'Ask' }))
+    sse.push('start', { message_id: 'm2', user_message_id: 'm1' })
+    sse.push('token', { text: 'Summe' })
+    await screen.findByText('Summe')
+    sse.end()
+
+    await vi.advanceTimersByTimeAsync(170_000)
+    expect(registry.running()).toEqual(['c1'])
+    await vi.advanceTimersByTimeAsync(15_000)
+    await waitFor(() => expect(registry.running()).toEqual([]))
+    expect(screen.getByRole('alert')).toHaveTextContent('The connection was lost.')
   })
 })

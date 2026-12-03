@@ -76,7 +76,7 @@ export function result(fields: Partial<ResultOut> & Pick<ResultOut, 'id' | 'kind
 }
 
 export function detail(messages: MessageOut[], chat: ChatOut = CHAT): ChatDetail {
-  return { chat, messages, pending_attachments: [] }
+  return { chat, messages, pending_attachments: [], answering: false }
 }
 
 export function json(body: unknown, status = 200): Response {

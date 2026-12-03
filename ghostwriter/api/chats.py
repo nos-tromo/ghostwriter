@@ -136,18 +136,23 @@ def read_chat(
         op: ``query`` / ``chat.read``, recorded with what the chat holds.
 
     Returns:
-        The chat.
+        The chat, with whether a turn holds it (``answering``); a turn's claim ends only once its answer is
+        stored, so a reader that lost the answer's stream reads again until it is ``False``.
 
     Raises:
         HTTPException: 404 for another owner's chat or an unknown one.
     """
     store = _store(request)
+    turns: TurnRegistry = request.app.state.turns
+    # Read before the messages: a turn that ends between the two reads still reads as answering, so an answer
+    # read before it was stored never comes with answering False.
+    answering = turns.running(chat_id)
     try:
         detail = store.chat_detail(user.name, chat_id)
     except ChatNotFound:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=CHAT_NOT_FOUND) from None
     op.record(target=_chat(chat_id), criteria=store.chat_counts(chat_id))
-    return detail
+    return detail.model_copy(update={"answering": answering})
 
 
 @router.patch("/{chat_id}", summary="Rename a chat")

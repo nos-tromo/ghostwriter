@@ -103,6 +103,8 @@ export interface ChatDetail {
   chat: ChatOut
   messages: MessageOut[]
   pending_attachments: AttachmentOut[]
+  /** Whether an answer is still being written in the chat; once false, it is stored. */
+  answering: boolean
 }
 
 /** What the SPA needs to know of this deployment (`ConfigOut`). */
@@ -185,9 +187,10 @@ export interface FinalFrame {
 }
 
 /** Why the answer ended early; `context` is the router refusing a round as
- *  longer than the model's context, with no picture left to drop. */
+ *  longer than the model's context, with no picture left to drop; `not_stored`
+ *  an answer shown that could not be saved, so the next read of the chat lacks it. */
 export interface ErrorFrame {
-  code: 'model' | 'audit' | 'internal' | 'context'
+  code: 'model' | 'audit' | 'internal' | 'context' | 'not_stored'
   message: string
 }
 

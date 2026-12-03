@@ -36,6 +36,7 @@ from ghostwriter.main import create_app
 from ghostwriter.models import FileMark, Message
 from ghostwriter.schemas import AttachmentOut, ChatOut
 from ghostwriter.sse import sse_frame
+from ghostwriter.store import ChatStore
 from ghostwriter.turns import TurnRegistry
 from ghostwriter.utils.audit_event import sha256_text
 from ghostwriter.utils.audit_runtime import encode_purpose
@@ -68,6 +69,7 @@ NOT_FOUND = (404, {"detail": "Chat not found."})
 THINKING_ON = {"chat_template_kwargs": {"enable_thinking": True}}
 THINKING_OFF = {"chat_template_kwargs": {"enable_thinking": False}}
 AUDIT_ERROR = {"code": "audit", "message": "The answer stopped: it could not be recorded."}
+NOT_STORED_ERROR = {"code": "not_stored", "message": "The answer could not be saved."}
 
 
 @dataclass(frozen=True)
@@ -1079,6 +1081,23 @@ def test_an_audit_failure_mid_turn_ends_with_an_error_frame(
     audit_stream.writes_left = None
     assert [f.event for f in frames] == ["error", "final"] and frames[0].data == AUDIT_ERROR
     assert "tools/call" not in door.methods() and len(fake_openai.calls) == 1
+    assert not _state(client).turns.running(cid)
+
+
+def test_an_answer_that_cannot_be_stored_ends_with_an_error_frame(
+    client: TestClient, fake_openai: FakeOpenAI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer's text was streamed but its row could not be written: the not_stored error frame, then final."""
+    cid = _new(client)
+
+    def full(self: ChatStore, *_: object, **__: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(ChatStore, "finish_assistant_message", full)
+    fake_openai.script = [ANSWER]
+    frames = _frames(_send(client, cid))
+    assert [f.event for f in frames] == ["token", "error", "final"]
+    assert frames[1].data == NOT_STORED_ERROR
     assert not _state(client).turns.running(cid)
 
 

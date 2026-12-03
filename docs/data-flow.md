@@ -34,9 +34,11 @@ SQLite on the `ghostwriter-data` volume (`ghostwriter/models.py`).
   the transcript goes back to the composer only, and becomes a message only if
   the user sends it.
 - **The thinking.** It is never shown, stored, replayed or recorded. Templates
-  that always think, or a round cut at `max_tokens` inside a think block, need
-  vllm-service's `CHAT_REASONING_PARSER`; otherwise the held reasoning is
-  released as text, as in docint.
+  that always think need vllm-service's `CHAT_REASONING_PARSER`; otherwise a
+  reply that ends of itself without closing its think block is released as
+  text, as in docint. A round cut at `max_tokens` before its think block
+  closed drops what it held, as a stop does: the answer is empty and carries
+  `answer_cut`, and the log asks whether the router's reasoning parser is on.
 - **A file's name in a notice.** A notice about a file holds its workbench id and counts. The name is read
   from the chat's attachment row when the answer is served, and a live `notice` frame carries it for that
   stream only.
