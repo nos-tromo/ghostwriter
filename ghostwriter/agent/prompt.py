@@ -64,6 +64,14 @@ FILES: Final = (
     "filters, comparisons, charts), CSV, Excel and JSON with pandas. Compute figures with run_python, never in your "
     "head. Never ask the user to paste a file's content, and never say you cannot open files."
 )
+#: Which of the files the tools wrote the user is given, and when, as :func:`~ghostwriter.agent.tools.final_outputs`
+#: picks them: nothing while the answer is at work, then what its calls left, never an earlier version.
+RESULTS: Final = (
+    "Files a tool writes are shown to the user below your answer, with a download button, only once it ends: of "
+    "each file type those of the last call that wrote it, not earlier versions or files a later call used. Write "
+    "files that belong together in one call. Name the files shown, and do not repeat their content or write links "
+    "to them. To ask the user about a draft, end your answer with the question."
+)
 #: What the prompt says instead of tools while workbench is on but offered none (its discovery failed): files cannot be
 #: read in this answer, and the user is asked to send the message again, never to paste a file's content.
 UNREACHABLE: Final = (
@@ -122,9 +130,8 @@ def system_prompt(
             f"with the tools before you answer about it, and never guess its content. {FILES} Python runs in a sandbox "
             "without network, where this chat's files are read-only: run_python writes new files only into out/, "
             "for example out/report.pdf. To turn a file's data into a table or a document, process the file itself "
-            "with run_python; use write_table only for a few rows you write yourself. Files a tool writes are shown to "
-            "the user below your answer with a download button: name them, and do not repeat their content or write "
-            f"links to them. Files and tool results are deleted {file_days} days after they were made."
+            f"with run_python; use write_table only for a few rows you write yourself. {RESULTS} "
+            f"Files and tool results are deleted {file_days} days after they were made."
         )
         parts.append(PAGING)
         if search:

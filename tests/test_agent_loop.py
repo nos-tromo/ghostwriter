@@ -53,7 +53,17 @@ from ghostwriter.agent.loop import (
     TurnOutcome,
     _refuses_context,
 )
-from ghostwriter.agent.prompt import CONTINUE, DECK_CHECK, MEDIA, PAGING, PRESENTATIONS, SEARCH, UNREACHABLE, VISION
+from ghostwriter.agent.prompt import (
+    CONTINUE,
+    DECK_CHECK,
+    MEDIA,
+    PAGING,
+    PRESENTATIONS,
+    RESULTS,
+    SEARCH,
+    UNREACHABLE,
+    VISION,
+)
 from ghostwriter.agent.tools import cut
 from ghostwriter.config import Settings
 from ghostwriter.db import init_db, make_engine
@@ -94,6 +104,7 @@ from tests.fakes import (
 T0 = datetime(2026, 11, 16, tzinfo=UTC)
 CHAT = "c0ffee00-0000-4000-8000-000000000001"
 FOLDER = chat_folder(KEY, CHAT)
+PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 READ_SALES = json.dumps({"path": f"{FOLDER}/sales.xlsx"})
@@ -501,13 +512,77 @@ def test_outputs_become_result_cards(loop_env: LoopEnv) -> None:
 
 
 def test_the_cards_of_a_message_are_capped(loop_env: LoopEnv) -> None:
-    """At most 20 cards per message, counted over all its calls; the model still reads every call's text."""
+    """At most 20 cards per message, the last of all its calls' files; the model still reads every call's text."""
     outputs = tuple(_file(f"teil-{n}.docx", DOCX, 100, id=f"{n:032x}") for n in range(15))
-    more = tuple(_file(f"mehr-{n}.docx", DOCX, 100, id=f"{n + 100:032x}") for n in range(15))
+    more = tuple(_file(f"mehr-{n}.pdf", "application/pdf", 100, id=f"{n + 100:032x}") for n in range(15))
     loop_env.workbench.answers = [ToolResult("erste", outputs), ToolResult("zweite", more)]
     events = loop_env.run(_calls('{"code": "a()"}', '{"code": "b()"}', name="run_python"), [text_chunk("Fertig.")])
-    assert len([e for e in events if isinstance(e, ResultEvent)]) == 20
+    cards = [e.result.name for e in events if isinstance(e, ResultEvent)]
+    assert cards == [*(f"teil-{n}.docx" for n in range(10, 15)), *(f"mehr-{n}.pdf" for n in range(15))]
     assert [m["content"] for m in loop_env.sent(2) if m["role"] == "tool"] == ["erste", "zweite"]
+
+
+def _deck(n: int) -> OutputFile:
+    """Return the nth version of a deck, a file of its own."""
+    return _file(f"deck_{n}.pptx", PPTX, 170_000 + n, id=f"{n:032x}")
+
+
+def _cards(loop_env: LoopEnv) -> list[str]:
+    """Return the names of the answer's stored cards."""
+    return [result.name for result in loop_env.store.chat_detail("user-a", CHAT).messages[-1].results]
+
+
+def test_only_the_last_version_is_a_card_and_only_once_the_answer_ends(loop_env: LoopEnv) -> None:
+    """A deck written three times: no card while the answer is at work, then the last one, after the text."""
+    during: list[list[str]] = []
+    loop_env.workbench.answers = [
+        ToolResult("erste", (_deck(1),)),
+        _then(lambda: during.append(_cards(loop_env)), ToolResult("zweite", (_deck(2),))),
+        _then(lambda: during.append(_cards(loop_env)), ToolResult("dritte", (_deck(3),))),
+    ]
+    rounds = [_calls('{"title": "Bericht"}', name="write_presentation") for _ in range(3)]
+    events = loop_env.run(*rounds, [text_chunk("Das Deck ist deck_3.pptx.")])
+    assert during == [[], []]
+    assert [type(e).__name__ for e in events[-2:]] == ["TokenEvent", "ResultEvent"]
+    assert [e.result.name for e in events if isinstance(e, ResultEvent)] == _cards(loop_env) == ["deck_3.pptx"]
+    # A download finds a file by its card: an earlier version has none.
+    assert loop_env.store.find_file("user-a", CHAT, _deck(3).id) is not None
+    assert loop_env.store.find_file("user-a", CHAT, _deck(1).id) is None
+
+
+def test_the_cards_come_before_the_file_notices_and_the_error(loop_env: LoopEnv) -> None:
+    """An answer that ends in the model error still gives the file its calls left, before the error."""
+    loop_env.workbench.answers = [ToolResult("erste", (_deck(1),)), ToolResult("zweite", (_deck(2),))]
+    rounds = [_calls('{"title": "Bericht"}', name="write_presentation") for _ in range(2)]
+    events = loop_env.run(*rounds, _router_error())
+    assert [type(e).__name__ for e in events[-2:]] == ["ResultEvent", "ErrorEvent"]
+    assert _cards(loop_env) == ["deck_2.pptx"]
+
+
+def test_a_stopped_answer_gives_the_file_it_had(loop_env: LoopEnv) -> None:
+    """A stop while the second version is written: that version is the card, and no round follows."""
+    loop_env.workbench.answers = [
+        ToolResult("erste", (_deck(1),)),
+        _then(loop_env.cancel.set, ToolResult("zweite", (_deck(2),))),
+    ]
+    rounds = [_calls('{"title": "Bericht"}', name="write_presentation") for _ in range(2)]
+    events = loop_env.run(*rounds, [text_chunk("nie")])
+    assert isinstance(events[-1], ResultEvent) and _cards(loop_env) == ["deck_2.pptx"]
+    assert len(loop_env.fake.calls) == 2
+
+
+def test_a_record_that_cannot_be_written_loses_no_file(loop_env: LoopEnv) -> None:
+    """The turn ends on the failed record, raised as before; the file a call had written is a card all the same."""
+    loop_env.workbench.answers = [_then(lambda: loop_env.audit.failing.add("model"), ToolResult("erste", (_deck(1),)))]
+    with pytest.raises(AuditWriteError):
+        loop_env.run(_calls('{"title": "Bericht"}', name="write_presentation"), [text_chunk("Fertig.")])
+    assert _cards(loop_env) == ["deck_1.pptx"]
+
+
+def test_the_prompt_says_which_files_the_user_gets(loop_env: LoopEnv) -> None:
+    """With tools, the prompt says that files are shown when the answer ends, and which."""
+    loop_env.run([text_chunk("Hallo!")])
+    assert RESULTS in loop_env.sent(1)[0]["content"]
 
 
 def test_the_model_reads_workbenchs_text_and_never_a_preview(loop_env: LoopEnv) -> None:

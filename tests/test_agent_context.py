@@ -82,6 +82,7 @@ from ghostwriter.agent.tools import (
     cut,
     cut_result,
     echoed_arguments,
+    final_outputs,
     function_tools,
     parse_arguments,
     result_kind,
@@ -596,6 +597,47 @@ def test_a_cut_answer_never_loses_every_part() -> None:
             assert len(body["parts"]) == 1 or not any(part["cut"] for part in body["parts"])  # cut only when alone
 
 
+def _wrote(arguments: str, *names: str) -> tuple[str, tuple[OutputFile, ...]]:
+    """Return a call that wrote files: its arguments, and a file per name, its id made of the name."""
+    return arguments, tuple(
+        _output(name=n, path=f"{FOLDER}/out/{n}", id=n.encode().hex().ljust(32, "0")) for n in names
+    )
+
+
+@pytest.mark.parametrize(
+    ("writes", "final"),
+    [
+        ([], []),
+        # Four versions of a deck: the last one.
+        ([_wrote("{}", f"folien-{n}.pptx") for n in (1, 2, 3, 4)], ["folien-4.pptx"]),
+        # A deck and a table are two results; the types are compared without case.
+        (
+            [_wrote("{}", "deck.pptx"), _wrote("{}", "sums.xlsx"), _wrote("{}", "deck_2.PPTX")],
+            ["sums.xlsx", "deck_2.PPTX"],
+        ),
+        # What one call wrote together all stays.
+        ([_wrote("{}", "a.png", "b.png", "c.png")], ["a.png", "b.png", "c.png"]),
+        # A chart a later call put on a slide is no result of its own, named by its path or its name.
+        ([_wrote("{}", "chart.png"), _wrote('{"image":"out/chart.png"}', "deck.pptx")], ["deck.pptx"]),
+        # A file only a later call's own output shares a name with is not named by that call.
+        ([_wrote("{}", "chart.png"), _wrote('{"title":"Umsatz"}', "deck.pptx")], ["chart.png", "deck.pptx"]),
+        # The same file told again by a later call is one card.
+        ([_wrote("{}", "plot.png"), _wrote("{}", "plot.png", "roh.csv")], ["plot.png", "roh.csv"]),
+    ],
+)
+def test_the_final_files_are_what_the_calls_left(
+    writes: list[tuple[str, tuple[OutputFile, ...]]], final: list[str]
+) -> None:
+    """Of an answer's files, an earlier version and a file made into another are left out; the rest stay in order."""
+    assert [output.name for output in final_outputs(writes)] == final
+
+
+def test_the_final_files_are_the_last_twenty_at_most() -> None:
+    """More files than a message shows cards for: the last ones."""
+    names = [f"teil-{n}.docx" for n in range(25)]
+    assert [output.name for output in final_outputs([_wrote("{}", *names)])] == names[5:]
+
+
 @pytest.mark.parametrize(
     ("output", "kind"),
     [
@@ -628,10 +670,10 @@ def test_context_fits_the_budget_with_long_history_and_big_results() -> None:
 def test_the_current_turns_oldest_results_are_cleared_first() -> None:
     """Over the budget with the current turn alone, its oldest results give way; past turns fill what is left."""
     current = [_user("Fasse zusammen"), *_round_with_results(3, chars=12_000)]
-    messages = fit(SYSTEM, TOOLS, [_past_turn(user="Vorher", answer="Ja")], current, budget=9_000)
+    messages = fit(SYSTEM, TOOLS, [_past_turn(user="Vorher", answer="Ja")], current, budget=9_100)
     tools = [m for m in messages if m["role"] == "tool"]
     assert [m["content"] for m in tools] == [CLEARED, "1" * 12_000, "2" * 12_000]
-    assert estimate_tokens(messages) + estimate_tokens(TOOLS) <= 9_000
+    assert estimate_tokens(messages) + estimate_tokens(TOOLS) <= 9_100
     assert _past_users(messages) == ["Vorher"] and current[2]["content"] == "0" * 12_000
 
 

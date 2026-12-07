@@ -234,16 +234,16 @@ def _give_back(client: TestClient, limiter: CapacityLimiter, borrowers: list[obj
 def test_a_message_streams_steps_results_tokens_and_a_final_frame(
     client: TestClient, fake_openai: FakeOpenAI, door: FakeDoor
 ) -> None:
-    """A tool round, then the answer: the step's two frames, its card, the text, and the final frame last."""
+    """A tool round, then the answer: the step's two frames, the text, then its card, and the final frame last."""
     cid = _new(client)
     fake_openai.script = [_read_call(cid), ANSWER]
     response = _send(client, cid)
     frames = _frames(response)
-    assert [f.event for f in frames] == ["step", "step", "result", "token", "final"]
+    assert [f.event for f in frames] == ["step", "step", "token", "result", "final"]
     assert frames[0].data["id"] == frames[1].data["id"]
     assert [frames[0].data["status"], frames[1].data["status"]] == ["running", "ok"]
-    assert (frames[2].data["kind"], frames[2].data["name"]) == ("table", "sums.xlsx")
-    assert frames[3].data == {"text": "Summe: 42"}
+    assert frames[2].data == {"text": "Summe: 42"}
+    assert (frames[3].data["kind"], frames[3].data["name"]) == ("table", "sums.xlsx")
     final = frames[-1].data
     assert final["stopped"] is False and final["chat"]["title"] == "Summe der Spalte B"
     assert (response.headers["cache-control"], response.headers["x-accel-buffering"]) == ("no-cache", "no")
@@ -256,7 +256,7 @@ def test_a_message_streams_steps_results_tokens_and_a_final_frame(
     )
     assert answer["content"] == "Summe: 42"
     assert [s["id"] for s in answer["steps"]] == [frames[0].data["id"]]
-    assert [r["id"] for r in answer["results"]] == [frames[2].data["id"]]
+    assert [r["id"] for r in answer["results"]] == [frames[3].data["id"]]
     assert "tools/call" in door.methods() and not _state(client).turns.running(cid)
 
 

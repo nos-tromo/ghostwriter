@@ -22,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
-from ghostwriter.agent.limits import IMAGE_MIMES, INLINE_IMAGE_BYTES, TOOL_RESULT_CHARS
+from ghostwriter.agent.limits import IMAGE_MIMES, INLINE_IMAGE_BYTES, MAX_RESULTS_PER_MESSAGE, TOOL_RESULT_CHARS
 from ghostwriter.workbench import McpTool, OutputFile, ToolFailure, ToolResult
 
 #: What the model reads when a call is not run, or workbench was busy.
@@ -420,3 +420,31 @@ def result_kind(output: OutputFile) -> Literal["image", "table", "file"]:
     if mime in IMAGE_MIMES and output.size <= INLINE_IMAGE_BYTES:
         return "image"
     return "file"
+
+
+def final_outputs(writes: Sequence[tuple[str, Sequence[OutputFile]]]) -> list[OutputFile]:
+    """Pick the files of an answer the user is given as cards: what its calls left, not what they went through.
+
+    A file is left out when a later call wrote a file of the same type (its name's suffix), which makes it an
+    earlier version, or when a later call that wrote files names it in its arguments, which made it into
+    something else (a chart put on a slide). Files one call wrote together all stay.
+
+    Args:
+        writes: Each call that wrote files, in order: its arguments as compact JSON, and its files.
+
+    Returns:
+        The files in the order written, each once, the last :data:`MAX_RESULTS_PER_MESSAGE` at most.
+    """
+    kept: dict[str, OutputFile] = {}
+    for at, (_, outputs) in enumerate(writes):
+        later = writes[at + 1 :]
+        types = {posixpath.splitext(o.name)[1].lower() for _, others in later for o in others}
+        for output in outputs:
+            if posixpath.splitext(output.name)[1].lower() in types:
+                continue
+            # ponytail: a name is looked for as text, so a.png counts as named where data.png is; compare the
+            # arguments' own path values if that ever hides a file it should not.
+            if any(output.name in arguments for arguments, _ in later):
+                continue
+            kept.setdefault(output.id, output)
+    return list(kept.values())[-MAX_RESULTS_PER_MESSAGE:]
