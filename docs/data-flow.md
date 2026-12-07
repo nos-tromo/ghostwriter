@@ -358,10 +358,11 @@ account; another owner's chat answers 404, and there is no admin path or
 
 ## Residual
 
-A file a tool wrote becomes a card only when its answer ends, and only if the
-answer's calls left it: an earlier version (a later call wrote a file of the
-same type) and a file a later call made into another (it names it in its
-arguments) stay in the chat's folder without a card, and cannot be downloaded
-here. So may the outputs of a tool call cut short by the message's wall time,
+A file a tool wrote becomes a card only when its answer ends, and only if it is
+a result: a file written again under its name, and, unless the answer names it
+at its end, a file a later call made into another (it names it in its
+arguments) and an earlier version of a document (a later call wrote one of its
+type under a like name) stay in the chat's folder without a card, and cannot be
+downloaded here. So may the outputs of a tool call cut short by the message's wall time,
 those past a message's 20 cards and those of a regenerated answer. `list_files`
 shows them to the model; they go with the chat, or after 7 days.

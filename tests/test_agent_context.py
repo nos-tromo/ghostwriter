@@ -598,38 +598,59 @@ def test_a_cut_answer_never_loses_every_part() -> None:
 
 
 def _wrote(arguments: str, *names: str) -> tuple[str, tuple[OutputFile, ...]]:
-    """Return a call that wrote files: its arguments, and a file per name, its id made of the name."""
+    """Return a call that wrote files: its arguments, and a file per name, a picture if a png, its id of the name."""
     return arguments, tuple(
-        _output(name=n, path=f"{FOLDER}/out/{n}", id=n.encode().hex().ljust(32, "0")) for n in names
+        _output(
+            name=n,
+            path=f"{FOLDER}/out/{n}",
+            id=n.encode().hex().ljust(32, "0"),
+            mime="image/png" if n.endswith(".png") else "application/octet-stream",
+        )
+        for n in names
     )
 
 
 @pytest.mark.parametrize(
-    ("writes", "final"),
+    ("writes", "closing", "final"),
     [
-        ([], []),
-        # Four versions of a deck: the last one.
-        ([_wrote("{}", f"folien-{n}.pptx") for n in (1, 2, 3, 4)], ["folien-4.pptx"]),
-        # A deck and a table are two results; the types are compared without case.
+        ([], "", []),
+        # A chain of versions of a deck: the last one, named or not.
+        ([_wrote("{}", f"folien-{n}.pptx") for n in (1, 2, 3, 4)], "", ["folien-4.pptx"]),
         (
-            [_wrote("{}", "deck.pptx"), _wrote("{}", "sums.xlsx"), _wrote("{}", "deck_2.PPTX")],
-            ["sums.xlsx", "deck_2.PPTX"],
+            [_wrote("{}", "folien.pptx"), _wrote("{}", "folien_neu.PPTX")],
+            "Das Deck: folien_neu.PPTX",
+            ["folien_neu.PPTX"],
         ),
-        # What one call wrote together all stays.
-        ([_wrote("{}", "a.png", "b.png", "c.png")], ["a.png", "b.png", "c.png"]),
-        # A chart a later call put on a slide is no result of its own, named by its path or its name.
-        ([_wrote("{}", "chart.png"), _wrote('{"image":"out/chart.png"}', "deck.pptx")], ["deck.pptx"]),
-        # A file only a later call's own output shares a name with is not named by that call.
-        ([_wrote("{}", "chart.png"), _wrote('{"title":"Umsatz"}', "deck.pptx")], ["chart.png", "deck.pptx"]),
-        # The same file told again by a later call is one card.
-        ([_wrote("{}", "plot.png"), _wrote("{}", "plot.png", "roh.csv")], ["plot.png", "roh.csv"]),
+        # Two charts asked for are two results, from one call or from two, whatever they are called.
+        ([_wrote("{}", "a.png", "b.png", "c.png")], "", ["a.png", "b.png", "c.png"]),
+        ([_wrote("{}", "diagramm1.png"), _wrote("{}", "diagramm2.png")], "", ["diagramm1.png", "diagramm2.png"]),
+        # Two documents of one type under names of their own are two results; so are a deck and a table.
+        ([_wrote("{}", "anschreiben.docx"), _wrote("{}", "memo.docx")], "", ["anschreiben.docx", "memo.docx"]),
+        ([_wrote("{}", "deck.pptx"), _wrote("{}", "sums.xlsx")], "", ["deck.pptx", "sums.xlsx"]),
+        # Documents with like names are versions, unless the answer names both at its end, also as Markdown.
+        ([_wrote("{}", "bericht_q1.docx"), _wrote("{}", "bericht_q2.docx")], "", ["bericht_q2.docx"]),
+        (
+            [_wrote("{}", "bericht_q1.docx"), _wrote("{}", "bericht_q2.docx")],
+            "Die Berichte: bericht\\_q1.docx und bericht\\_q2.docx.",
+            ["bericht_q1.docx", "bericht_q2.docx"],
+        ),
+        # A file written again under its name is the later one.
+        ([_wrote("{}", "plot.png"), _wrote("{}", "plot.png", "roh.csv")], "plot.png", ["plot.png", "roh.csv"]),
+        # A chart a later call put on a slide is no result of its own, unless the answer names it.
+        ([_wrote("{}", "chart.png"), _wrote('{"image":"out/chart.png"}', "deck.pptx")], "", ["deck.pptx"]),
+        (
+            [_wrote("{}", "chart.png"), _wrote('{"image":"out/chart.png"}', "deck.pptx")],
+            "Das Deck deck.pptx und das Diagramm chart.png.",
+            ["chart.png", "deck.pptx"],
+        ),
+        ([_wrote("{}", "chart.png"), _wrote('{"title":"Umsatz"}', "deck.pptx")], "", ["chart.png", "deck.pptx"]),
     ],
 )
-def test_the_final_files_are_what_the_calls_left(
-    writes: list[tuple[str, tuple[OutputFile, ...]]], final: list[str]
+def test_the_final_files_are_the_results_not_the_versions_before_them(
+    writes: list[tuple[str, tuple[OutputFile, ...]]], closing: str, final: list[str]
 ) -> None:
-    """Of an answer's files, an earlier version and a file made into another are left out; the rest stay in order."""
-    assert [output.name for output in final_outputs(writes)] == final
+    """Several files are several results; only a file that was overtaken is left out, and a named one never."""
+    assert [output.name for output in final_outputs(writes, closing)] == final
 
 
 def test_the_final_files_are_the_last_twenty_at_most() -> None:

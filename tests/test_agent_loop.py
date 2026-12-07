@@ -579,6 +579,31 @@ def test_a_record_that_cannot_be_written_loses_no_file(loop_env: LoopEnv) -> Non
     assert _cards(loop_env) == ["deck_1.pptx"]
 
 
+def test_two_charts_from_two_calls_are_two_cards(loop_env: LoopEnv) -> None:
+    """Several files asked for are several results: each call's chart is a card when the answer ends."""
+    loop_env.workbench.answers = [
+        ToolResult("erste", (_file("diagramm1.png", "image/png", 2048, id="a" * 32),)),
+        ToolResult("zweite", (_file("diagramm2.png", "image/png", 2048, id="b" * 32),)),
+    ]
+    rounds = [_calls('{"code": "plot()"}', name="run_python") for _ in range(2)]
+    loop_env.run(*rounds, [text_chunk("Hier sind die beiden Diagramme.")])
+    assert _cards(loop_env) == ["diagramm1.png", "diagramm2.png"]
+
+
+def test_a_file_the_answer_names_at_its_end_is_a_result(loop_env: LoopEnv) -> None:
+    """What the answer says after its last file was written names its results; what it said before does not."""
+    q1, q2 = (_file(f"bericht_q{n}.docx", DOCX, 9_000, id=f"{n:032x}") for n in (1, 2))
+    loop_env.workbench.answers = [ToolResult("erste", (q1,)), ToolResult("zweite", (q2,))]
+    write = '{"title": "Bericht"}'
+    narrated = [text_chunk("Ich schreibe bericht_q1.docx."), *_calls(write, name="write_document")]
+    loop_env.run(narrated, _calls(write, name="write_document"), [text_chunk("Fertig.")])
+    assert _cards(loop_env) == ["bericht_q2.docx"]
+    loop_env.workbench.answers = [ToolResult("erste", (q1,)), ToolResult("zweite", (q2,))]
+    closing = [text_chunk("Die Berichte: bericht_q1.docx und bericht_q2.docx.")]
+    loop_env.run(_calls(write, name="write_document"), _calls(write, name="write_document"), closing)
+    assert _cards(loop_env) == ["bericht_q1.docx", "bericht_q2.docx"]
+
+
 def test_the_prompt_says_which_files_the_user_gets(loop_env: LoopEnv) -> None:
     """With tools, the prompt says that files are shown when the answer ends, and which."""
     loop_env.run([text_chunk("Hallo!")])

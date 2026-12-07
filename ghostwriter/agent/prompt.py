@@ -65,12 +65,14 @@ FILES: Final = (
     "head. Never ask the user to paste a file's content, and never say you cannot open files."
 )
 #: Which of the files the tools wrote the user is given, and when, as :func:`~ghostwriter.agent.tools.final_outputs`
-#: picks them: nothing while the answer is at work, then what its calls left, never an earlier version.
+#: picks them: nothing while the answer is at work, then its results, as many as were asked for, never the versions
+#: before them; the model names the results after its last call, which settles what a rule cannot tell.
 RESULTS: Final = (
-    "Files a tool writes are shown to the user below your answer, with a download button, only once it ends: of "
-    "each file type those of the last call that wrote it, not earlier versions or files a later call used. Write "
-    "files that belong together in one call. Name the files shown, and do not repeat their content or write links "
-    "to them. To ask the user about a draft, end your answer with the question."
+    "Files a tool writes are shown to the user below your answer, with a download button, only once it ends, and "
+    "only the results: every file the user asked for, but not the versions before it, nor a file a later call "
+    "only used. After your last tool call, name every file that is a result by its file name, and no earlier "
+    "version; do not repeat their content or write links to them. To ask the user about a draft, end your answer "
+    "with the question."
 )
 #: What the prompt says instead of tools while workbench is on but offered none (its discovery failed): files cannot be
 #: read in this answer, and the user is asked to send the message again, never to paste a file's content.

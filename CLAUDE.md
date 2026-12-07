@@ -174,8 +174,8 @@ context is, a ring, from the estimate stored with the last answer. Reference:
 | `ghostwriter/agent/stream.py`, `reasoning.py` | one streamed round; reasoning stripped (docint's) |
 | `ghostwriter/agent/context.py` | the prompt fitted to the budget; follow-ups replayed; `FitReport` (the earlier turns there were and those replayed, from the first round); `next_prompt_tokens` and `finished_turn` (the estimate of the next prompt, counted as `fit` sizes); `continuation` (a continued turn's messages); `LONGER_THAN_A_PROMPT` in a document's line |
 | `ghostwriter/agent/images.py` | image refs, their token estimate, the notes where one gives way, the `ImageBank` and `materialise` (refs to data URLs, as a round goes out) |
-| `ghostwriter/agent/tools.py` | tools as OpenAI functions; arguments read; what the model reads back; `final_outputs` (the files of an answer that become its cards when it ends: the last version, never an earlier one) |
-| `ghostwriter/agent/prompt.py` | the system prompt; `FILES` (work on the attached files with the tools, in this answer); `UNREACHABLE` (workbench on, no tool: ask to send again); `PAGING` (read a long document in parts, say which); `SEARCH` (search a long document for the topics asked about first, while `search_files` is offered); `RESULTS` (files are shown when the answer ends, of each type the last call's); `CONTINUE` (the instruction for a provider that does not go on in the answer's own message) |
+| `ghostwriter/agent/tools.py` | tools as OpenAI functions; arguments read; what the model reads back; `final_outputs` (the files of an answer that become its cards when it ends: its results, as many as there are, never the versions before them) |
+| `ghostwriter/agent/prompt.py` | the system prompt; `FILES` (work on the attached files with the tools, in this answer); `UNREACHABLE` (workbench on, no tool: ask to send again); `PAGING` (read a long document in parts, say which); `SEARCH` (search a long document for the topics asked about first, while `search_files` is offered); `RESULTS` (files are shown when the answer ends, the results only; name them after the last call); `CONTINUE` (the instruction for a provider that does not go on in the answer's own message) |
 | `ghostwriter/api/chats.py` | list, create, read, rename, delete |
 | `ghostwriter/api/messages.py` | send, regenerate and continue (SSE), stop |
 | `ghostwriter/api/files.py` | attachments and downloads |
@@ -278,10 +278,14 @@ the sweep. Never add workers or replicas.
    `answer_cut` after the text, when the last round, one without calls, ended
    at its token cap; then, once the rounds have ended (a stop or a model error
    too), the answer's `result` cards: a file a call wrote is no card and cannot
-   be downloaded while the answer is at work, and of what the calls wrote only
-   what they left is given (`tools.final_outputs`: of each file type the files
-   of the last call that wrote it, and no file a later writing call names in
-   its arguments; `prompt.RESULTS` tells the model so); then
+   be downloaded while the answer is at work, and then its results are given,
+   as many as there are, never the versions before them
+   (`tools.final_outputs`: a file is left out when a later call wrote one of
+   its name, or, unless the answer names it after its last file was written,
+   when a later writing call names it in its arguments or it is a document
+   and a later call wrote one of its type under a like name; pictures from
+   several calls all stay; `prompt.RESULTS` asks the model to name its
+   results); then
    `document_partial` for each attachment of the chat that
    `read_document` read only in part, and `document_unread` for each
    attachment of the question no call opened, none of either after a

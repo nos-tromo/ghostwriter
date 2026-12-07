@@ -61,7 +61,7 @@ They live in `ghostwriter/agent/limits.py`; the last rows name their own module.
 | `BUSY_RETRY_S` | 2 | Pause before a call workbench answered busy goes once more |
 | `TOOL_RESULT_CHARS` | 16,896 | Characters of a result the model reads: workbench's 16 KB default plus 512 for the null fields its size check leaves out, so a default answer is never cut; a `read_document` answer is cut by whole parts (one is trimmed only when it is the only one that fits), keeping `next_part`, and its `hint` is made to agree with it |
 | `HISTORY_ARGUMENT_CHARS` / `HISTORY_RESULT_CHARS` | 2,000 / 2,000 | A replayed call's arguments and result |
-| `MAX_RESULTS_PER_MESSAGE` | 20 | Cards a message shows, once its answer ends: the files its calls left, the last 20 |
+| `MAX_RESULTS_PER_MESSAGE` | 20 | Cards a message shows, once its answer ends: its results, the last 20 |
 | `INLINE_IMAGE_BYTES` | 10 MiB | The largest image shown inline (png, jpeg, gif, webp) |
 | `MAX_RECORDING_S` / `MAX_RECORDING_BYTES` | 120 s / 10 MiB | A recording (`inference.py`) |
 | `MAX_ATTACHMENT_BYTES` | 50 MiB | An attachment, a video or audio clip included (`workbench.py`) |

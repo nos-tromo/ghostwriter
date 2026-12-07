@@ -36,9 +36,11 @@ call. An error that ended the rounds comes after them, last.
 
 A file a call wrote is no card while the answer is at work: its step says what was made, and nothing can be
 downloaded. Once the rounds have ended, however they ended (a stop, an error, a record that could not be
-written), the files they left become the answer's cards, before the file notices
-(:func:`~ghostwriter.agent.tools.final_outputs`): of several versions only the last call's, and no file a later
-call made into another. A draft the model wants an opinion on is the file of an answer that ends with its question.
+written), its results become the answer's cards, before the file notices
+(:func:`~ghostwriter.agent.tools.final_outputs`): several files are several results, and only a file that was
+overtaken is left out (written again under its name, made into another by a later call, or an earlier version of
+a document); a file the answer names after its last file was written is a result whatever came after it. A draft
+the model wants an opinion on is the file of an answer that ends with its question.
 
 A round goes out without tools past ``GHOSTWRITER_MAX_TOOL_ROUNDS``, below ``TOOL_CUTOFF_S`` of the wall
 (``GHOSTWRITER_MESSAGE_WALL``), or once the tools were withdrawn, and it is the last: the model must answer.
@@ -345,6 +347,8 @@ class _Progress:
         steps: Steps stored so far.
         writes: Each call that wrote files, in order: its arguments as compact JSON, and its files; the answer's
             cards are picked from them when it ends (:func:`~ghostwriter.agent.tools.final_outputs`).
+        written: How many texts had been shown when the last of them was written: what follows is the answer's
+            closing text, where the model names its results.
         withdrawn: Whether the tools were withdrawn for the rest of the message.
         notices: Every notice the user was told, in order.
         next_prompt: Estimates the tokens of the next message's prompt from the answer's text, as the turn stands
@@ -358,6 +362,7 @@ class _Progress:
     shown: list[str] = field(default_factory=list)
     steps: int = 0
     writes: list[tuple[str, tuple[OutputFile, ...]]] = field(default_factory=list)
+    written: int = 0
     withdrawn: bool = False
     notices: list[NoticeEvent] = field(default_factory=list)
     next_prompt: Callable[[str], int] | None = None
@@ -923,7 +928,7 @@ class AgentLoop:
             yield error
 
     def _cards(self, turn: Turn, message: _Progress) -> list[ResultOut]:
-        """Store the answer's cards, once its rounds have ended: the files its calls left, never an earlier version.
+        """Store the answer's cards, once its rounds have ended: its results, never the versions before them.
 
         Until then no file of the answer has a card or can be downloaded (a download finds a file by its card).
 
@@ -947,7 +952,7 @@ class AgentLoop:
                 size=output.size,
                 preview=_preview(output),
             )
-            for output in final_outputs(message.writes)
+            for output in final_outputs(message.writes, "".join(message.shown[message.written :]))
         ]
 
     def _continue(self, turn: Turn, audit: TurnAudit, message: _Progress) -> Iterator[TurnEvent]:
@@ -1548,6 +1553,7 @@ class AgentLoop:
         message.steps += 1
         if isinstance(outcome, ToolResult) and outcome.outputs:
             message.writes.append((compact(arguments), tuple(outcome.outputs)))
+            message.written = len(message.shown)
         yield StepEvent(step)
         return outcome
 
