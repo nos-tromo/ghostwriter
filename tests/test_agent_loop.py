@@ -53,7 +53,7 @@ from ghostwriter.agent.loop import (
     TurnOutcome,
     _refuses_context,
 )
-from ghostwriter.agent.prompt import CONTINUE, DECK_CHECK, MEDIA, PAGING, PRESENTATIONS, UNREACHABLE, VISION
+from ghostwriter.agent.prompt import CONTINUE, DECK_CHECK, MEDIA, PAGING, PRESENTATIONS, SEARCH, UNREACHABLE, VISION
 from ghostwriter.agent.tools import cut
 from ghostwriter.config import Settings
 from ghostwriter.db import init_db, make_engine
@@ -903,6 +903,14 @@ def test_an_unreachable_workbench_tells_no_attachment_unread(loop_env: LoopEnv) 
     events = loop_env.run([text_chunk("Bitte später.")], workbench=FakeWorkbench(tools=()), attach=[notes])
     assert events == [NoticeEvent("tools_unavailable"), TokenEvent("Bitte später.")]
     assert loop_env.notices() == [{"code": "tools_unavailable"}]
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["search_files listed", "search_files not listed"])
+def test_the_search_rule_comes_with_search_files(loop_env: LoopEnv, listed: bool) -> None:
+    """The prompt says to search a long document first only while workbench lists search_files."""
+    tools = [tool for tool in contract_tools() if listed or tool.name != "search_files"]
+    loop_env.run([text_chunk("Hallo!")], workbench=FakeWorkbench(tools=tools))
+    assert (SEARCH in loop_env.sent(1)[0]["content"]) is listed
 
 
 def test_with_workbench_the_prompt_names_the_chats_folder(loop_env: LoopEnv) -> None:

@@ -49,6 +49,12 @@ PAGING: Final = (
     "A long document comes in parts: when read_document's answer has next_part, call it again with part set to "
     "next_part to read on, and say plainly which parts you did not read."
 )
+#: How the model finds what a question needs in a long document, given only while workbench offers ``search_files``:
+#: it searches first and reads the places found, rather than paging through the whole document.
+SEARCH: Final = (
+    "When the user asks about certain topics of a long document, find them with search_files first and read only "
+    "the places it finds: read_document with part set to a hit's location, or the pages around it."
+)
 
 #: How the model works on the files a message attached, given only while tools are offered: in this answer, with the
 #: tools, the figures computed; never a request that the user paste a file, nor a claim that files cannot be opened.
@@ -78,6 +84,7 @@ def system_prompt(
     file_days: int,
     expired: bool,
     presentations: bool = False,
+    search: bool = False,
     vision: bool = False,
     media: bool = False,
     unreachable: bool = False,
@@ -92,9 +99,11 @@ def system_prompt(
         expired: Whether files or tool results of earlier messages have expired.
         presentations: Whether workbench offers ``write_presentation``; the outline-first rule is given
             only then, and only when tools are offered.
+        search: Whether workbench offers ``search_files``; :data:`SEARCH` follows :data:`PAGING` only then, and only
+            when tools are offered.
         vision: Whether the model sees images and is offered ``view_file``; :data:`VISION` follows :data:`PAGING`
-            only then, and only when tools are offered. With ``presentations`` too, :data:`DECK_CHECK` follows the
-            outline-first rule.
+            (and :data:`SEARCH`) only then, and only when tools are offered. With ``presentations`` too,
+            :data:`DECK_CHECK` follows the outline-first rule.
         media: Whether video and audio are offered; :data:`MEDIA` follows :data:`VISION` only then, and only
             with ``vision``, since a clip's frames are looked at with ``view_file``.
         unreachable: Whether workbench is on but offered no tool; without a folder, :data:`UNREACHABLE` then takes
@@ -118,6 +127,8 @@ def system_prompt(
             f"links to them. Files and tool results are deleted {file_days} days after they were made."
         )
         parts.append(PAGING)
+        if search:
+            parts.append(SEARCH)
         if vision:
             parts.append(VISION)
             if media:

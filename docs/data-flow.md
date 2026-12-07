@@ -54,7 +54,7 @@ Logs hold ids, counts, statuses and tokens only.
 
 | To | What | Under |
 |---|---|---|
-| The router, chat (`OPENAI_API_BASE`) | the system prompt (the date and, with tools, the chat's folder, the file period and a fixed rule on reading a long document in parts (`next_part`); when workbench offers `write_presentation`, also a fixed rule on presentations; while the model sees, also how to look at files and at the decks it builds; these rules hold no data), the message with its attachments by name, path and size (a clip also by its length, its frame count and whether it has a transcript; a document workbench measured as longer than one prompt also says that it is, and to read it in parts), the turn's tool calls and results, and earlier turns within the budget; while the model sees, also the attached pictures and the pages or pictures a tool showed, as `image_url` data URLs of workbench's renders (workbench removes their metadata), held for one message, and the earlier turns' pictures while the budget allows | `X-Cache-Scope` (an HMAC of the account under a key that never leaves the process, new at each start), `X-Request-ID` |
+| The router, chat (`OPENAI_API_BASE`) | the system prompt (the date and, with tools, the chat's folder, the file period and a fixed rule on reading a long document in parts (`next_part`), and while workbench offers `search_files` one on searching it first for the topics asked about; when workbench offers `write_presentation`, also a fixed rule on presentations; while the model sees, also how to look at files and at the decks it builds; these rules hold no data), the message with its attachments by name, path and size (a clip also by its length, its frame count and whether it has a transcript; a document workbench measured as longer than one prompt also says that it is, and to read the parts the question needs), the turn's tool calls and results, and earlier turns within the budget; while the model sees, also the attached pictures and the pages or pictures a tool showed, as `image_url` data URLs of workbench's renders (workbench removes their metadata), held for one message, and the earlier turns' pictures while the budget allows | `X-Cache-Scope` (an HMAC of the account under a key that never leaves the process, new at each start), `X-Request-ID` |
 | The router, a Continue round | the chat as for any round, with no tools and no thinking: the earlier turns within the budget, the turn as an earlier one is replayed (its calls and results cut as a replay cuts them), and the answer so far as the last assistant message; on vllm the body asks the template to go on in that message (`continue_final_message`, `add_generation_prompt` off, `enable_thinking` off); to any other provider the answer is followed by one fixed instruction to go on where it stopped, repeating nothing | the same |
 | The router, speech-to-text | the recording | the same |
 | workbench `/mcp` | tool arguments; results back, with the pages or pictures a tool shows | `X-User-Id` and `X-Session-Id`: HMAC-SHA256 of the account and of the chat id under `WORKBENCH_API_KEY`; the purpose (or `ghostwriter chat`), `X-Request-ID`; `X-Accept-Images: 1` on the discovery of the listing for images, and on a turn's calls only while it sees |
@@ -122,7 +122,7 @@ at a time; without them it is `ready` and never prepared, as before 0.5.0. Until
 its manifest is kept it reads as text. Then its line names the pages or slides,
 and the model can view them, while the turn sees. The manifest keeps its `unit`
 (`page` or `slide`). A document measured as longer than one prompt adds to its
-line that it is, and to read it in parts ([below](#a-documents-length)). workbench 0.8.0 converts the file once and keeps the PDF as
+line that it is, and to read the parts the question needs in parts ([below](#a-documents-length)). workbench 0.8.0 converts the file once and keeps the PDF as
 its own derived file, deleted with the file.
 
 Four things of workbench 0.8.1 matter here (0.8.0 converts and draws the file,
@@ -202,10 +202,12 @@ and shows as it did, with no warning.
 - **Too long.** A measured document is `too_long` when its count was capped, or its characters over
   `CHARS_PER_TOKEN` (3) pass the prompt budget (the context less the answer and the margin: 34,000 tokens at 40k).
   Then its tile in the composer warns "Read only in parts" („Nur in Teilen lesbar“), and its attachment line to the
-  model adds "longer than one prompt: read it in parts and say which parts you read". How to read in parts is not
-  part of that: every system prompt that offers tools says it, whatever the attachments are: call `read_document`
-  again with `part` set to `next_part`, and say plainly which parts were not read. A document that fits one prompt
-  reads as before.
+  model adds "longer than one prompt: read it in parts, only those the question needs, and say which parts you
+  read". How to read in parts is not part of that: every system prompt that offers tools says it, whatever the
+  attachments are: call `read_document` again with `part` set to `next_part`, and say plainly which parts were not
+  read. While workbench offers `search_files`, the prompt also says to find the topics asked about in a long document
+  with it first and to read only the places it finds, rather than paging through the whole document. A document that
+  fits one prompt reads as before.
 - **After the file's period** the measure is emptied with the manifest, and the SPA is served no length
   ([retention.md](retention.md)). A `ready` document still `pending` at start is measured again, as the system
   does (`requeued`); with workbench off at start it is settled `none`.

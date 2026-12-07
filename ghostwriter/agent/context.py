@@ -109,7 +109,9 @@ DATA_FORMATS: Final[Mapping[str, str]] = {
     ".md": "Markdown text",
 }
 #: What a document's line says once it is measured longer than one prompt holds.
-LONGER_THAN_A_PROMPT: Final = "longer than one prompt: read it in parts and say which parts you read"
+LONGER_THAN_A_PROMPT: Final = (
+    "longer than one prompt: read it in parts, only those the question needs, and say which parts you read"
+)
 #: What a picture's line says while the turn does not see, whatever the cause: vision off, a model
 #: that takes no images, or a workbench that shows none.
 UNSEEN_PICTURE: Final = "not shown to the model"

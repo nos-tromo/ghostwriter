@@ -1196,6 +1196,7 @@ class AgentLoop:
             file_days=self._settings.file_days,
             expired=expired,
             presentations="write_presentation" in names,
+            search="search_files" in names,
             vision=seeing and VIEW_TOOL in names,
             media=media,
             unreachable=self._workbench is not None and discovery is None,

@@ -61,7 +61,17 @@ from ghostwriter.agent.limits import (
     TOOL_RESULT_CHARS,
 )
 from ghostwriter.agent.notices import SentFile
-from ghostwriter.agent.prompt import DECK_CHECK, FILES, MEDIA, PAGING, PRESENTATIONS, UNREACHABLE, VISION, system_prompt
+from ghostwriter.agent.prompt import (
+    DECK_CHECK,
+    FILES,
+    MEDIA,
+    PAGING,
+    PRESENTATIONS,
+    SEARCH,
+    UNREACHABLE,
+    VISION,
+    system_prompt,
+)
 from ghostwriter.agent.tools import (
     CUT_END_HINT,
     CUT_HINT,
@@ -1064,6 +1074,20 @@ def test_the_prompt_says_how_to_page_with_tools_only() -> None:
     assert PAGING not in bare and "next_part" not in bare
 
 
+def test_the_prompt_says_to_search_a_long_document_with_the_tool_only() -> None:
+    """Searching a long document for the topics asked about follows the paging rule, only while search_files is."""
+    assert SEARCH == (
+        "When the user asks about certain topics of a long document, find them with search_files first and read only "
+        "the places it finds: read_document with part set to a hit's location, or the pages around it."
+    )
+    day = date(2026, 11, 16)
+    searching = system_prompt(today=day, folder=FOLDER, file_days=7, expired=False, search=True)
+    assert searching == f"{SYSTEM} {SEARCH}"
+    seeing = system_prompt(today=day, folder=FOLDER, file_days=7, expired=False, search=True, vision=True)
+    assert seeing == f"{SYSTEM} {SEARCH} {VISION}"
+    assert SEARCH not in system_prompt(today=day, folder=None, file_days=7, expired=False, search=True)
+
+
 def test_the_presentation_sentence_comes_with_the_tool() -> None:
     """The outline-first rule is in the prompt only when write_presentation is offered and tools are.
 
@@ -1203,21 +1227,17 @@ def _clip_manifest(duration_s: float | None, total: int, *, transcript: bool = T
     }
 
 
+#: What a document measured longer than one prompt adds to its line.
+LONG = "longer than one prompt: read it in parts, only those the question needs, and say which parts you read"
+
+
 @pytest.mark.parametrize(
     ("manifest", "too_long", "expected"),
     [
-        (
-            _pdf_manifest(500, []),
-            True,
-            "PDF, 500 pages; longer than one prompt: read it in parts and say which parts you read",
-        ),
-        (
-            _pdf_manifest(500, [3]),
-            True,
-            "PDF, 500 pages; page 3 has no text; longer than one prompt: read it in parts and say which parts you read",
-        ),
-        (None, True, "longer than one prompt: read it in parts and say which parts you read"),
-        ({"kind": "none", "total": 0}, True, "longer than one prompt: read it in parts and say which parts you read"),
+        (_pdf_manifest(500, []), True, f"PDF, 500 pages; {LONG}"),
+        (_pdf_manifest(500, [3]), True, f"PDF, 500 pages; page 3 has no text; {LONG}"),
+        (None, True, LONG),
+        ({"kind": "none", "total": 0}, True, LONG),
         (_pdf_manifest(500, []), False, "PDF, 500 pages"),
         (None, False, None),
     ],
@@ -1227,7 +1247,7 @@ def test_a_long_document_says_to_read_it_in_parts(
     manifest: dict[str, Any] | None, too_long: bool, expected: str | None
 ) -> None:
     """A document longer than one prompt adds the phrase to its facts, or says it alone; else the line is as before."""
-    assert LONGER_THAN_A_PROMPT == "longer than one prompt: read it in parts and say which parts you read"
+    assert LONGER_THAN_A_PROMPT == LONG
     assert attachment_facts("document", manifest, seen=True, name="long-report.pdf", too_long=too_long) == expected
 
 

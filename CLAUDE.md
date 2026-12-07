@@ -110,7 +110,9 @@ context is, a ring, from the estimate stored with the last answer. Reference:
   when its count was capped or its `chars` over `CHARS_PER_TOKEN` pass the prompt
   budget: the tile warns and its attachment line adds `LONGER_THAN_A_PROMPT`.
   `PAGING` does not depend on it: every system prompt that offers tools holds
-  it, so the model reads on whenever `read_document` answers with `next_part`.
+  it, so the model reads on whenever `read_document` answers with `next_part`;
+  while workbench lists `search_files`, `SEARCH` follows it: for some topics of
+  a long document, search first and read only the places found.
   What the model read of a file comes from the `units` of the parts it was
   given, never from a part cut here; a file with a part cut, or one whose
   `units` are no span, is told read in part without a number, never a wrong one.
@@ -173,7 +175,7 @@ context is, a ring, from the estimate stored with the last answer. Reference:
 | `ghostwriter/agent/context.py` | the prompt fitted to the budget; follow-ups replayed; `FitReport` (the earlier turns there were and those replayed, from the first round); `next_prompt_tokens` and `finished_turn` (the estimate of the next prompt, counted as `fit` sizes); `continuation` (a continued turn's messages); `LONGER_THAN_A_PROMPT` in a document's line |
 | `ghostwriter/agent/images.py` | image refs, their token estimate, the notes where one gives way, the `ImageBank` and `materialise` (refs to data URLs, as a round goes out) |
 | `ghostwriter/agent/tools.py` | tools as OpenAI functions; arguments read; what the model reads back |
-| `ghostwriter/agent/prompt.py` | the system prompt; `FILES` (work on the attached files with the tools, in this answer); `UNREACHABLE` (workbench on, no tool: ask to send again); `PAGING` (read a long document in parts, say which); `CONTINUE` (the instruction for a provider that does not go on in the answer's own message) |
+| `ghostwriter/agent/prompt.py` | the system prompt; `FILES` (work on the attached files with the tools, in this answer); `UNREACHABLE` (workbench on, no tool: ask to send again); `PAGING` (read a long document in parts, say which); `SEARCH` (search a long document for the topics asked about first, while `search_files` is offered); `CONTINUE` (the instruction for a provider that does not go on in the answer's own message) |
 | `ghostwriter/api/chats.py` | list, create, read, rename, delete |
 | `ghostwriter/api/messages.py` | send, regenerate and continue (SSE), stop |
 | `ghostwriter/api/files.py` | attachments and downloads |
