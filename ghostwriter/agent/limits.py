@@ -41,13 +41,13 @@ CHARS_PER_TOKEN: Final = 3
 MODEL_TIMEOUT_S: Final = 120.0
 
 # Tools.
-#: Rounds a message may offer tools in.
+#: Rounds a message may offer tools in, while ``GHOSTWRITER_MAX_TOOL_ROUNDS`` is unset.
 MAX_TOOL_ROUNDS: Final = 8
 #: Calls a round may run.
 MAX_CALLS_PER_ROUND: Final = 4
-#: Seconds a message has for its tools.
+#: Seconds a message has for its tools, while ``GHOSTWRITER_MESSAGE_WALL`` is unset.
 MESSAGE_WALL_S: Final = 300.0
-#: Seconds left of :data:`MESSAGE_WALL_S` below which a round is offered no tools.
+#: Seconds left of the wall below which a round is offered no tools and a call is not sent.
 TOOL_CUTOFF_S: Final = 10.0
 #: Seconds before a call workbench answered busy is sent once more.
 BUSY_RETRY_S: Final = 2.0

@@ -12,6 +12,7 @@ import logging
 import re
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,6 +22,7 @@ from uuid import uuid4
 import httpx2
 import openai
 import pytest
+from loguru import logger
 from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session
 from typing_extensions import override
@@ -39,6 +41,7 @@ from ghostwriter.agent.limits import (
 from ghostwriter.agent.loop import (
     CONTEXT_ERROR,
     CONTEXT_REFUSALS,
+    MODEL_ERROR,
     AgentLoop,
     ErrorEvent,
     NoticeEvent,
@@ -403,6 +406,17 @@ def _calls(*arguments: str, name: str = "read_document") -> list[dict[str, Any]]
     return [call_chunk(i, f"call_{i}", name, raw) for i, raw in enumerate(arguments)]
 
 
+@contextmanager
+def _logged() -> Iterator[list[tuple[str, str]]]:
+    """Collect what loguru logs at INFO and above, as its level and message."""
+    lines: list[tuple[str, str]] = []
+    sink = logger.add(lambda line: lines.append((line.record["level"].name, line.record["message"])), level="INFO")
+    try:
+        yield lines
+    finally:
+        logger.remove(sink)
+
+
 def _steps(events: list[TurnEvent]) -> list[StepEvent]:
     return [e for e in events if isinstance(e, StepEvent)]
 
@@ -543,12 +557,20 @@ def test_a_workbench_busy_twice_tells_the_model_to_say_so(loop_env: LoopEnv) -> 
     )
 
 
-def test_a_busy_workbench_is_not_tried_again_without_the_time_for_it(loop_env: LoopEnv) -> None:
-    """With 151 s of the wall left, 149 after the pause, a retry could outlast its 150 s: none is sent."""
+def test_a_busy_retry_takes_what_is_left_of_the_wall(loop_env: LoopEnv) -> None:
+    """With 151 s of the wall left, the retry after the pause goes with the 149 s left as its timeout."""
     busy = ToolFailure("queue_full", "busy, retry later", True)
-    loop_env.workbench.answers = [_then(_at(loop_env.clock, 149.0), busy)]
+    loop_env.workbench.answers = [_then(_at(loop_env.clock, 149.0), busy), RESULT]
+    loop_env.run(_calls(READ_SALES), [text_chunk("Summe: 42")])
+    assert [sent.timeout_s for sent in loop_env.workbench.calls] == [150.0, 149.0]
+
+
+def test_a_busy_workbench_is_not_tried_again_without_the_time_for_it(loop_env: LoopEnv) -> None:
+    """With 11 s of the wall left, 9 after the pause, below the 10 s a call needs: no retry is sent."""
+    busy = ToolFailure("queue_full", "busy, retry later", True)
+    loop_env.workbench.answers = [_then(_at(loop_env.clock, 289.0), busy)]
     events = loop_env.run(_calls(READ_SALES), [text_chunk("Später.")])
-    assert len(loop_env.workbench.calls) == 1 and loop_env.clock.t == 149.0
+    assert len(loop_env.workbench.calls) == 1 and loop_env.clock.t == 289.0
     assert [s.step.status for s in _steps(events)] == ["running", "error"]
     assert loop_env.audit.log == ["model:1:ok", "disclose:read_document:1:1", "model:2:ok"]
 
@@ -742,10 +764,57 @@ def test_after_eight_rounds_the_model_must_answer(loop_env: LoopEnv) -> None:
 
 
 def test_a_round_offered_no_tools_ends_the_turn(loop_env: LoopEnv) -> None:
-    """A round offered no tools is the last, even if it asks for a call anyway."""
+    """A round offered no tools is the last; a call it asks for anyway is not run, and the answer ends in an error."""
     rounds: list[Round] = [_calls(READ_SALES) for _ in range(9)]
-    loop_env.run(*rounds)
+    with _logged() as lines:
+        events = loop_env.run(*rounds)
     assert len(loop_env.fake.calls) == 9 and len(loop_env.workbench.calls) == 8
+    assert events[-1] == ErrorEvent("model", MODEL_ERROR)
+    assert ("INFO", "Round 9 is offered no tools: round limit") in lines
+    assert ("WARNING", "Round 9 ended the answer without a result: 0 characters, 1 calls not run") in lines
+
+
+def test_the_tool_rounds_follow_the_setting(loop_env: LoopEnv) -> None:
+    """GHOSTWRITER_MAX_TOOL_ROUNDS sets how many rounds may call tools."""
+    loop_env.settings = dataclasses.replace(loop_env.settings, max_tool_rounds=2)
+    loop_env.run(_calls(READ_SALES), _calls(READ_SALES), [text_chunk("Summe: 42")])
+    assert ["tools" in call for call in loop_env.fake.calls] == [True, True, False]
+
+
+def test_the_wall_follows_the_setting(loop_env: LoopEnv) -> None:
+    """GHOSTWRITER_MESSAGE_WALL sets the wall: at 500 s of 600, a call is still sent, with the 100 s left."""
+    loop_env.settings = dataclasses.replace(loop_env.settings, message_wall_s=600.0)
+    loop_env.audit.on_model = lambda round: _at(loop_env.clock, 500.0)() if round == 1 else None
+    loop_env.run(_calls(READ_SALES), [text_chunk("Summe: 42")])
+    assert [call.timeout_s for call in loop_env.workbench.calls] == [100.0]
+
+
+@pytest.mark.parametrize("last", [[], [text_chunk("  ")]], ids=["nothing", "blank"])
+def test_a_last_round_without_text_is_an_error(loop_env: LoopEnv, last: list[Chunk]) -> None:
+    """A turn whose last round says nothing ends with the model error, after what earlier rounds said."""
+    with _logged() as lines:
+        events = loop_env.run([text_chunk("Ich lese."), *_calls(READ_SALES)], last)
+    assert events[-1] == ErrorEvent("model", MODEL_ERROR)
+    assert loop_env.stored().startswith("Ich lese.")
+    assert any(level == "WARNING" and "Round 2 ended the answer without a result" in line for level, line in lines)
+
+
+def test_a_last_round_at_its_cap_without_text_is_an_answer_cut(loop_env: LoopEnv) -> None:
+    """A last round that spent its cap and said nothing is told as answer_cut, not as an error too."""
+    events = loop_env.run([usage_chunk(900, MAX_ANSWER_TOKENS, "served-model")])
+    assert events == [NoticeEvent("answer_cut")]
+
+
+def test_each_round_and_each_call_not_sent_is_logged(loop_env: LoopEnv) -> None:
+    """Each round logs its end, time, calls and tokens; a refused call its place, its reason and the tool."""
+    with _logged() as lines:
+        loop_env.run(
+            [*_calls("[1]"), usage_chunk(900, 40, "served-model")],
+            [text_chunk("Summe: 42"), usage_chunk(900, 12, "served-model")],
+        )
+    assert ("INFO", "Model round 1 ended at 0 s: None, 1 calls, 40 output tokens") in lines
+    assert ("INFO", "Call 1 of round 1 not sent: bad_arguments (read_document)") in lines
+    assert ("INFO", "Model round 2 ended at 0 s: None, 0 calls, 12 output tokens") in lines
 
 
 def test_tools_stop_at_the_wall_time(loop_env: LoopEnv) -> None:
@@ -766,14 +835,15 @@ def test_tools_are_offered_until_ten_seconds_before_the_wall(loop_env: LoopEnv, 
     assert ("tools" in loop_env.fake.calls[1]) is offered
 
 
-@pytest.mark.parametrize(("elapsed", "sent"), [(150.0, True), (151.0, False)])
-def test_a_call_starts_only_with_its_timeout_left(loop_env: LoopEnv, elapsed: float, sent: bool) -> None:
-    """A call is sent only while its 150 s fit in the wall; otherwise tools are withdrawn for the message."""
+@pytest.mark.parametrize(("elapsed", "timeout"), [(150.0, 150.0), (151.0, 149.0), (290.0, 10.0), (291.0, None)])
+def test_a_call_takes_what_is_left_of_the_wall(loop_env: LoopEnv, elapsed: float, timeout: float | None) -> None:
+    """A call goes while 10 s of the wall are left, its timeout cut to them; later, tools are withdrawn."""
     loop_env.audit.on_model = lambda round: _at(loop_env.clock, elapsed)() if round == 2 else None
     loop_env.run(_calls(READ_SALES), _calls(READ_SALES), [text_chunk("Summe: 42")])
-    assert len(loop_env.workbench.calls) == (2 if sent else 1)
-    assert ("tools" in loop_env.fake.calls[2]) is sent
-    if not sent:
+    sent = [call.timeout_s for call in loop_env.workbench.calls]
+    assert sent == ([150.0] if timeout is None else [150.0, timeout])
+    assert ("tools" in loop_env.fake.calls[2]) is (timeout is not None)
+    if timeout is None:
         assert json.loads(loop_env.sent(3)[-1]["content"])["error"] == "no_time"
 
 

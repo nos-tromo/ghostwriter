@@ -123,6 +123,7 @@ async def aiter_sync_gen(
                 )
             except TimeoutError:
                 if request is not None and await request.is_disconnected():
+                    logger.info("A stream's client is gone; the stream ends")
                     return
                 if keepalive and loop.time() - last >= KEEPALIVE_INTERVAL_S:
                     last = loop.time()

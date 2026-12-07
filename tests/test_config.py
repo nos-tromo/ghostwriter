@@ -103,6 +103,26 @@ def test_nextext_timeout_is_seconds_from_60_to_86400() -> None:
             load_settings({**ENV, "NEXTEXT_TIMEOUT": raw})
 
 
+def test_the_message_wall_is_seconds_from_60_to_3600() -> None:
+    """A message's tool time is 300 s unless set; a finite number from 60 to 3600 is read, anything else stops."""
+    assert load_settings(ENV).message_wall_s == 300.0
+    assert load_settings({**ENV, "GHOSTWRITER_MESSAGE_WALL": "600"}).message_wall_s == 600.0
+    message = r"GHOSTWRITER_MESSAGE_WALL must be a number of seconds from 60 to 3600\."
+    for raw in ("59", "3601", "nan", "later"):
+        with pytest.raises(ValueError, match=message):
+            load_settings({**ENV, "GHOSTWRITER_MESSAGE_WALL": raw})
+
+
+def test_the_tool_rounds_are_a_whole_number_from_1_to_50() -> None:
+    """A message offers tools in 8 rounds unless set; a whole number from 1 to 50 is read, anything else stops."""
+    assert load_settings(ENV).max_tool_rounds == 8
+    assert load_settings({**ENV, "GHOSTWRITER_MAX_TOOL_ROUNDS": "16"}).max_tool_rounds == 16
+    message = r"GHOSTWRITER_MAX_TOOL_ROUNDS must be a whole number from 1 to 50\."
+    for raw in ("0", "51", "2.5", "many"):
+        with pytest.raises(ValueError, match=message):
+            load_settings({**ENV, "GHOSTWRITER_MAX_TOOL_ROUNDS": raw})
+
+
 @pytest.mark.parametrize(("raw", "days"), [("off", None), ("30", 30), (" 90 ", 90)])
 def test_chat_retention_is_days_or_off(raw: str, days: int | None) -> None:
     """The chat period is a number of days, or ``off``."""

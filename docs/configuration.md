@@ -24,7 +24,9 @@ cannot work stops startup and names the variable, never its value
 | `GHOSTWRITER_SPEECH_INPUT` | `on` | `off` removes `/api/transcribe` (404) and the microphone. |
 | `WORKBENCH_API_KEY` | unset | workbench's `GHOSTWRITER_WORKBENCH_KEY`. Unset: no tools and no attachments, chats work. Shorter than 32 characters stops startup. Rotating it renames every chat's folder (the pseudonyms are keyed with it), so earlier files read as expired. |
 | `WORKBENCH_API_BASE` | `http://workbench-api:8000` | workbench on `workbench-net`. |
-| `WORKBENCH_TIMEOUT` | `150` | Seconds one tool call may take. A call starts only while this much of the message's wall is left. |
+| `WORKBENCH_TIMEOUT` | `150` | Seconds one tool call may take. A call near the end of the message's wall gets only what is left of it. |
+| `GHOSTWRITER_MESSAGE_WALL` | `300` | Seconds a message has for its tools, its model rounds included (60–3,600). A call starts while `TOOL_CUTOFF_S` (10 s) of it are left; below that, the next round is offered no tools and must answer. |
+| `GHOSTWRITER_MAX_TOOL_ROUNDS` | `8` | Rounds of a message that may offer tools (1–50); the next is offered none and must answer. More rounds do not enlarge a prompt: `fit` clears the answer's oldest tool results once it is over the budget. |
 | `NEXTEXT_API_KEY` | unset | Ghostwriter's service token at Nextext: the same value as its entry in Nextext's `NEXTEXT_SERVICE_TOKENS` (`ghostwriter=<token>`); `make env` fills both in. Unset: video and audio are not offered, and nothing else changes. Shorter than 32 characters stops startup. One entry per Ghostwriter: Nextext keeps a service's jobs under its entry's name (`service:ghostwriter`), not its token, and a start deletes every job of that owner, so a second Ghostwriter needs an entry of its own name and its own token; under the same name, even with another token, it would delete this one's jobs. A key Nextext refuses (401 or 403) logs one error naming `NEXTEXT_API_KEY`, never its value, and clips are not offered until a list of the probe's with the key answers 200. |
 | `NEXTEXT_API_BASE` | `http://nextext-backend:8000/api/v1` (set by compose) | Nextext's API on `inference-net`. Empty turns video and audio off. Clips also need workbench 0.9.0 or later; against an earlier workbench they are not offered either. |
 | `NEXTEXT_TIMEOUT` | `900` | Seconds one clip may take at Nextext, 60–86,400: the upload, the wait behind other jobs, the transcription and the downloads. Nextext runs one job at a time (its `NEXTEXT_JOB_CONCURRENCY`, 1), so a clip queues behind docint's ingest within this budget. Whisper on CPU runs at about real time, so a CPU-only host needs a larger budget for long recordings; 900 s suits a GPU. |
@@ -53,9 +55,9 @@ They live in `ghostwriter/agent/limits.py`; the last rows name their own module.
 | `MIN_PROMPT_TOKENS` / `MIN_CONTEXT_TOKENS` | 8,000 / 22,000 | The least a reasoning prompt may hold, and so the smallest context the backend starts with |
 | `CHARS_PER_TOKEN` | 3 | The estimate the budget is counted by: a round's prompt, the next-prompt estimate behind the context ring, and whether a measured document is `too_long` (its characters over this pass the prompt budget) |
 | `MODEL_TIMEOUT_S` | 120 | Seconds each wait on the router may take, not the whole round |
-| `MAX_TOOL_ROUNDS` / `MAX_CALLS_PER_ROUND` | 8 / 4 | Rounds offered tools; calls a round may run |
-| `MESSAGE_WALL_S` | 300 | Seconds a message has for its tools |
-| `TOOL_CUTOFF_S` | 10 | Below this much of the wall, a round gets no tools |
+| `MAX_TOOL_ROUNDS` / `MAX_CALLS_PER_ROUND` | 8 / 4 | Rounds offered tools while `GHOSTWRITER_MAX_TOOL_ROUNDS` is unset; calls a round may run |
+| `MESSAGE_WALL_S` | 300 | Seconds a message has for its tools while `GHOSTWRITER_MESSAGE_WALL` is unset |
+| `TOOL_CUTOFF_S` | 10 | Below this much of the wall, a round gets no tools and a call is not sent |
 | `BUSY_RETRY_S` | 2 | Pause before a call workbench answered busy goes once more |
 | `TOOL_RESULT_CHARS` | 16,896 | Characters of a result the model reads: workbench's 16 KB default plus 512 for the null fields its size check leaves out, so a default answer is never cut; a `read_document` answer is cut by whole parts (one is trimmed only when it is the only one that fits), keeping `next_part`, and its `hint` is made to agree with it |
 | `HISTORY_ARGUMENT_CHARS` / `HISTORY_RESULT_CHARS` | 2,000 / 2,000 | A replayed call's arguments and result |
