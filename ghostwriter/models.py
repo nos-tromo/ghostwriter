@@ -153,7 +153,9 @@ class Summary(Base):
     __tablename__ = "summaries"
 
     chat_id: Mapped[str] = mapped_column(String(36), ForeignKey("chats.id", ondelete="CASCADE"), primary_key=True)
-    through_message_id: Mapped[str] = mapped_column(String(36), ForeignKey("messages.id", ondelete="CASCADE"))
+    through_message_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
     content: Mapped[str] = mapped_column(Text)
     turns: Mapped[int]
     created_at: Mapped[datetime] = mapped_column(UtcDateTime())

@@ -235,6 +235,14 @@ def _foreign_keys(engine: Engine, table: str) -> list[tuple[str, tuple[str, ...]
     )
 
 
+def _indexes(engine: Engine, table: str) -> set[tuple[str, tuple[str, ...], bool]]:
+    """Read a table's indexes: each one's name, columns and whether it is unique."""
+    return {
+        (index["name"] or "", tuple(str(c) for c in index["column_names"]), bool(index["unique"]))
+        for index in inspect(engine).get_indexes(table)
+    }
+
+
 def test_a_fresh_file_has_the_same_columns_and_checks_as_a_migrated_one(tmp_path: Path) -> None:
     """The model's schema and the migrations agree on what a message and an attachment hold and refuse."""
     engine = make_engine(str(tmp_path / "a.sqlite3"))
@@ -243,12 +251,16 @@ def test_a_fresh_file_has_the_same_columns_and_checks_as_a_migrated_one(tmp_path
     init_db(migrated)
     for table in ("messages", "attachments", "summaries"):
         assert _columns(engine, table) == _columns(migrated, table)
-    # Only summaries: the hand-written version-2 tables use inline REFERENCES, whose ON DELETE reflection drops.
+    # Only summaries: the hand-written version-2 tables use inline REFERENCES, whose ON DELETE reflection drops,
+    # and have none of the indexes the model adds to their foreign keys.
     assert _foreign_keys(engine, "summaries") == _foreign_keys(migrated, "summaries")
     assert _foreign_keys(engine, "summaries") == [
         ("chats", ("chat_id",), ("id",), "CASCADE"),
         ("messages", ("through_message_id",), ("id",), "CASCADE"),
     ]
+    # A message's delete finds the summary anchored at it by index, as every other child row is found.
+    assert _indexes(engine, "summaries") == _indexes(migrated, "summaries")
+    assert _indexes(engine, "summaries") == {("ix_summaries_through_message_id", ("through_message_id",), False)}
     columns = {column["name"] for column in inspect(engine).get_columns("attachments")}
     assert {"kind", "status", "render", "failure", "measure", "measure_state"} <= columns
     columns = {column["name"] for column in inspect(engine).get_columns("messages")}

@@ -61,17 +61,19 @@ def _to_3(conn: Connection) -> None:
 
 
 def _to_4(conn: Connection) -> None:
-    """Give a chat its summary: one row, anchored at the last message it covers.
+    """Give a chat its summary: one row, anchored at the last message it covers, found from it by index.
 
     Args:
         conn: The connection of the migration's transaction.
     """
-    conn.exec_driver_sql(
+    for statement in (
         "CREATE TABLE summaries (chat_id VARCHAR(36) NOT NULL, through_message_id VARCHAR(36) NOT NULL,"
         " content TEXT NOT NULL, turns INTEGER NOT NULL, created_at DATETIME NOT NULL, PRIMARY KEY (chat_id),"
         " FOREIGN KEY(chat_id) REFERENCES chats (id) ON DELETE CASCADE,"
-        " FOREIGN KEY(through_message_id) REFERENCES messages (id) ON DELETE CASCADE)"
-    )
+        " FOREIGN KEY(through_message_id) REFERENCES messages (id) ON DELETE CASCADE)",
+        "CREATE INDEX ix_summaries_through_message_id ON summaries (through_message_id)",
+    ):
+        conn.exec_driver_sql(statement)
 
 
 #: Version ``n`` to ``n + 1``, each run in a transaction of its own.
