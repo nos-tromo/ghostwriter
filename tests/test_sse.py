@@ -10,6 +10,7 @@ from typing import cast
 
 import pytest
 from anyio import CapacityLimiter
+from loguru import logger
 from starlette.requests import Request
 
 from ghostwriter import sse
@@ -48,10 +49,14 @@ async def test_a_client_gone_leaves_the_running_generator_its_thread() -> None:
         yield "start"
         release.wait(5)
 
+    lines: list[str] = []
+    sink = logger.add(lambda line: lines.append(line.record["message"]), level="INFO")
     stream = aiter_sync_gen(frames, GONE, limiter)
     assert await anext(stream) == "start"
     with pytest.raises(StopAsyncIteration):
         await anext(stream)
+    logger.remove(sink)
+    assert lines == ["A stream's client is gone; the stream ends"]
     try:
         await asyncio.sleep(0.1)
         assert limiter.borrowed_tokens == 1

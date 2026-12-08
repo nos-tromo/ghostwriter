@@ -87,6 +87,8 @@ services:
       # attachments are off, and plain chat works as before.
       WORKBENCH_API_KEY: ${WORKBENCH_API_KEY:-}
       WORKBENCH_TIMEOUT: ${WORKBENCH_TIMEOUT:-150}
+      GHOSTWRITER_MESSAGE_WALL: ${GHOSTWRITER_MESSAGE_WALL:-300}
+      GHOSTWRITER_MAX_TOOL_ROUNDS: ${GHOSTWRITER_MAX_TOOL_ROUNDS:-8}
       # Colon-less on purpose: an empty value in .env turns video and audio
       # off; unset, Nextext is on inference-net.
       NEXTEXT_API_BASE: ${NEXTEXT_API_BASE-http://nextext-backend:8000/api/v1}

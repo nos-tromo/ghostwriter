@@ -22,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
-from ghostwriter.agent.limits import IMAGE_MIMES, INLINE_IMAGE_BYTES, TOOL_RESULT_CHARS
+from ghostwriter.agent.limits import IMAGE_MIMES, INLINE_IMAGE_BYTES, MAX_RESULTS_PER_MESSAGE, TOOL_RESULT_CHARS
 from ghostwriter.workbench import McpTool, OutputFile, ToolFailure, ToolResult
 
 #: What the model reads when a call is not run, or workbench was busy.
@@ -420,3 +420,64 @@ def result_kind(output: OutputFile) -> Literal["image", "table", "file"]:
     if mime in IMAGE_MIMES and output.size <= INLINE_IMAGE_BYTES:
         return "image"
     return "file"
+
+
+def _stem(name: str) -> str:
+    """Return a file name without its suffix, its digits and its case: what the versions of a file share."""
+    return re.sub(r"\d+", "", posixpath.splitext(name)[0].lower())
+
+
+def _earlier_version(output: OutputFile, after: Sequence[OutputFile]) -> bool:
+    """Tell whether a later file makes a document an earlier version: the same type, under a name like its own.
+
+    Names are alike when one's stem holds the other's (``deck_1`` and ``deck_4``, ``deck`` and ``deck_styled``).
+    A picture is never one: two charts are two results, whatever they are called.
+
+    Args:
+        output: The file.
+        after: The files later calls wrote.
+
+    Returns:
+        Whether it is one.
+    """
+    if output.mime.strip().lower().startswith("image/"):
+        return False
+    suffix, stem = posixpath.splitext(output.name)[1].lower(), _stem(output.name)
+    return any(
+        posixpath.splitext(other.name)[1].lower() == suffix and (stem in _stem(other.name) or _stem(other.name) in stem)
+        for other in after
+    )
+
+
+def final_outputs(writes: Sequence[tuple[str, Sequence[OutputFile]]], closing: str = "") -> list[OutputFile]:
+    """Pick the files of an answer the user is given as cards: its results, not the versions before them.
+
+    Several files are several results, also of one type and from several calls. A file is left out only when it
+    was overtaken: a later call wrote a file of its name; or the answer's closing text does not name it and either
+    a later call that wrote files names it in its arguments, which made it into something else (a chart put on a
+    slide), or it is an earlier version of a document (:func:`_earlier_version`). A file the closing text names
+    is a result whatever came after it.
+
+    Args:
+        writes: Each call that wrote files, in order: its arguments as compact JSON, and its files.
+        closing: What the answer said after its last file was written, where the model names its results.
+
+    Returns:
+        The files in the order written, each once, the last :data:`MAX_RESULTS_PER_MESSAGE` at most.
+    """
+    # Markdown escapes an underscore in a name written as text.
+    said = closing.replace("\\", "")
+    kept: dict[str, OutputFile] = {}
+    for at, (_, outputs) in enumerate(writes):
+        later = writes[at + 1 :]
+        after = [other for _, others in later for other in others]
+        for output in outputs:
+            if any(other.name == output.name for other in after):
+                continue
+            # ponytail: a name is looked for as text, so a.png counts as named where data.png is; compare whole
+            # words, or the arguments' own path values, if that ever shows or hides the wrong file.
+            used = any(output.name in arguments for arguments, _ in later)
+            if output.name not in said and (used or _earlier_version(output, after)):
+                continue
+            kept.setdefault(output.id, output)
+    return list(kept.values())[-MAX_RESULTS_PER_MESSAGE:]

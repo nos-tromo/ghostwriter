@@ -13,7 +13,7 @@ from typing import Final, Literal
 
 from loguru import logger
 
-from ghostwriter.agent.limits import CONTEXT_TOKENS, MIN_CONTEXT_TOKENS
+from ghostwriter.agent.limits import CONTEXT_TOKENS, MAX_TOOL_ROUNDS, MESSAGE_WALL_S, MIN_CONTEXT_TOKENS
 from ghostwriter.utils.audit_event import ACTIONS
 from ghostwriter.utils.audit_runtime import parse_required_actions
 
@@ -26,6 +26,8 @@ EDGE_SECRET_ENV: Final = "GHOSTWRITER_EDGE_SECRET"
 DEFAULT_IDENTITY_ENV: Final = "GHOSTWRITER_DEFAULT_IDENTITY"
 WORKBENCH_KEY_ENV: Final = "WORKBENCH_API_KEY"
 WORKBENCH_TIMEOUT_ENV: Final = "WORKBENCH_TIMEOUT"
+MESSAGE_WALL_ENV: Final = "GHOSTWRITER_MESSAGE_WALL"
+MAX_TOOL_ROUNDS_ENV: Final = "GHOSTWRITER_MAX_TOOL_ROUNDS"
 NEXTEXT_BASE_ENV: Final = "NEXTEXT_API_BASE"
 NEXTEXT_KEY_ENV: Final = "NEXTEXT_API_KEY"
 NEXTEXT_TIMEOUT_ENV: Final = "NEXTEXT_TIMEOUT"
@@ -47,6 +49,11 @@ IMAGE_TOKENS_LIMIT: Final = 10_000
 #: The shortest and the longest ``NEXTEXT_TIMEOUT`` may be, in seconds.
 NEXTEXT_TIMEOUT_MIN_S: Final = 60
 NEXTEXT_TIMEOUT_MAX_S: Final = 86_400
+#: The shortest and the longest ``GHOSTWRITER_MESSAGE_WALL`` may be, in seconds.
+MESSAGE_WALL_MIN_S: Final = 60
+MESSAGE_WALL_MAX_S: Final = 3_600
+#: The most rounds ``GHOSTWRITER_MAX_TOOL_ROUNDS`` may offer tools in.
+MAX_TOOL_ROUNDS_LIMIT: Final = 50
 
 
 @dataclass(frozen=True)
@@ -75,6 +82,8 @@ class Settings:
         workbench_api_key: Ghostwriter's key at workbench; ``None`` switches
             tools and attachments off.
         workbench_timeout_s: The longest one tool call may take, in seconds.
+        message_wall_s: The seconds a message has for its tools, its model rounds' time included.
+        max_tool_rounds: The rounds of a message that may offer tools.
         nextext_api_base: Nextext's API base URL, without a trailing ``/``; empty switches video and audio off.
         nextext_api_key: Ghostwriter's service token at Nextext; ``None`` switches video and audio off.
         nextext_timeout_s: The longest one clip may take at Nextext, in seconds: upload, queue, run and downloads.
@@ -102,6 +111,8 @@ class Settings:
     workbench_api_base: str
     workbench_api_key: str | None = field(repr=False)
     workbench_timeout_s: float
+    message_wall_s: float
+    max_tool_rounds: int
     nextext_api_base: str
     nextext_api_key: str | None = field(repr=False)
     nextext_timeout_s: float
@@ -243,6 +254,56 @@ def _timeout(environ: Mapping[str, str]) -> float:
     if not math.isfinite(seconds) or seconds <= 0:
         raise ValueError(message)
     return seconds
+
+
+def _message_wall(environ: Mapping[str, str]) -> float:
+    """Return the seconds a message has for its tools.
+
+    Args:
+        environ: The environment.
+
+    Returns:
+        The wall, :data:`~ghostwriter.agent.limits.MESSAGE_WALL_S` while unset.
+
+    Raises:
+        ValueError: If it is not a finite number from :data:`MESSAGE_WALL_MIN_S` to :data:`MESSAGE_WALL_MAX_S`.
+    """
+    raw = _get(environ, MESSAGE_WALL_ENV)
+    if raw is None:
+        return MESSAGE_WALL_S
+    message = f"{MESSAGE_WALL_ENV} must be a number of seconds from {MESSAGE_WALL_MIN_S} to {MESSAGE_WALL_MAX_S}."
+    try:
+        seconds = float(raw)
+    except ValueError:
+        raise ValueError(message) from None
+    if not math.isfinite(seconds) or not MESSAGE_WALL_MIN_S <= seconds <= MESSAGE_WALL_MAX_S:
+        raise ValueError(message)
+    return seconds
+
+
+def _max_tool_rounds(environ: Mapping[str, str]) -> int:
+    """Return the rounds of a message that may offer tools.
+
+    Args:
+        environ: The environment.
+
+    Returns:
+        The rounds, :data:`~ghostwriter.agent.limits.MAX_TOOL_ROUNDS` while unset.
+
+    Raises:
+        ValueError: If it is not a whole number from 1 to :data:`MAX_TOOL_ROUNDS_LIMIT`.
+    """
+    raw = _get(environ, MAX_TOOL_ROUNDS_ENV)
+    if raw is None:
+        return MAX_TOOL_ROUNDS
+    message = f"{MAX_TOOL_ROUNDS_ENV} must be a whole number from 1 to {MAX_TOOL_ROUNDS_LIMIT}."
+    try:
+        rounds = int(raw)
+    except ValueError:
+        raise ValueError(message) from None
+    if not 1 <= rounds <= MAX_TOOL_ROUNDS_LIMIT:
+        raise ValueError(message)
+    return rounds
 
 
 def _nextext_base(environ: Mapping[str, str]) -> str:
@@ -500,6 +561,8 @@ def load_settings(environ: Mapping[str, str] = os.environ) -> Settings:
         workbench_api_base=_base(environ, "WORKBENCH_API_BASE", "http://workbench-api:8000"),
         workbench_api_key=_secret(environ, WORKBENCH_KEY_ENV),
         workbench_timeout_s=_timeout(environ),
+        message_wall_s=_message_wall(environ),
+        max_tool_rounds=_max_tool_rounds(environ),
         nextext_api_base=_nextext_base(environ),
         nextext_api_key=_secret(environ, NEXTEXT_KEY_ENV),
         nextext_timeout_s=_nextext_timeout(environ),

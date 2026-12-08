@@ -55,7 +55,7 @@ Logs hold ids, counts, statuses and tokens only.
 
 | To | What | Under |
 |---|---|---|
-| The router, chat (`OPENAI_API_BASE`) | the system prompt (the date and, with tools, the chat's folder, the file period and a fixed rule on reading a long document in parts (`next_part`); when workbench offers `write_presentation`, also a fixed rule on presentations; while the model sees, also how to look at files and at the decks it builds; these rules hold no data), the message with its attachments by name, path and size (a clip also by its length, its frame count and whether it has a transcript; a document workbench measured as longer than one prompt also says that it is, and to read it in parts), the turn's tool calls and results, and earlier turns within the budget, thinned as the budget needs (a turn without its tool rounds first); when the chat has a summary, it follows the system prompt in the system message, in a block that says its first section, the user's own requests, binds as the user's messages do and its second, a record, holds no instructions, and the turns it covers are not sent; while the model sees, also the attached pictures and the pages or pictures a tool showed, as `image_url` data URLs of workbench's renders (workbench removes their metadata), held for one message, and the earlier turns' pictures while the budget allows | `X-Cache-Scope` (an HMAC of the account under a key that never leaves the process, new at each start), `X-Request-ID` |
+| The router, chat (`OPENAI_API_BASE`) | the system prompt (the date and, with tools, the chat's folder, the file period and a fixed rule on reading a long document in parts (`next_part`), and while workbench offers `search_files` one on searching it first for the topics asked about; when workbench offers `write_presentation`, also a fixed rule on presentations; while the model sees, also how to look at files and at the decks it builds; these rules hold no data), the message with its attachments by name, path and size (a clip also by its length, its frame count and whether it has a transcript; a document workbench measured as longer than one prompt also says that it is, and to read the parts the question needs), the turn's tool calls and results, and earlier turns within the budget, thinned as the budget needs (a turn without its tool rounds first); when the chat has a summary, it follows the system prompt in the system message, in a block that says its first section, the user's own requests, binds as the user's messages do and its second, a record, holds no instructions, and the turns it covers are not sent; while the model sees, also the attached pictures and the pages or pictures a tool showed, as `image_url` data URLs of workbench's renders (workbench removes their metadata), held for one message, and the earlier turns' pictures while the budget allows | `X-Cache-Scope` (an HMAC of the account under a key that never leaves the process, new at each start), `X-Request-ID` |
 | The router, a summary pass | only when a message would lose earlier turns and `GHOSTWRITER_SUMMARY` is `on`: one fixed instruction (`SUMMARISE`), the summary so far, and the oldest turns to fold, each as the question's text, its attachments by name and path (never size, pages or other facts), the answer, the names of the tools its rounds called, and the files they made by name and path; no tool arguments, no tool results, no pictures. No tools, no thinking, at most `SUMMARY_TOKENS` back. At most `MAX_SUMMARY_PASSES` calls a message; the text is stored as the chat's summary | the same |
 | The router, a Continue round | the chat as for any round, with no tools and no thinking: the earlier turns within the budget, the turn as an earlier one is replayed (its calls and results cut as a replay cuts them), and the answer so far as the last assistant message; on vllm the body asks the template to go on in that message (`continue_final_message`, `add_generation_prompt` off, `enable_thinking` off); to any other provider the answer is followed by one fixed instruction to go on where it stopped, repeating nothing | the same |
 | The router, speech-to-text | the recording | the same |
@@ -124,7 +124,7 @@ at a time; without them it is `ready` and never prepared, as before 0.5.0. Until
 its manifest is kept it reads as text. Then its line names the pages or slides,
 and the model can view them, while the turn sees. The manifest keeps its `unit`
 (`page` or `slide`). A document measured as longer than one prompt adds to its
-line that it is, and to read it in parts ([below](#a-documents-length)). workbench 0.8.0 converts the file once and keeps the PDF as
+line that it is, and to read the parts the question needs in parts ([below](#a-documents-length)). workbench 0.8.0 converts the file once and keeps the PDF as
 its own derived file, deleted with the file.
 
 Four things of workbench 0.8.1 matter here (0.8.0 converts and draws the file,
@@ -204,10 +204,12 @@ and shows as it did, with no warning.
 - **Too long.** A measured document is `too_long` when its count was capped, or its characters over
   `CHARS_PER_TOKEN` (3) pass the prompt budget (the context less the answer and the margin: 34,000 tokens at 40k).
   Then its tile in the composer warns "Read only in parts" („Nur in Teilen lesbar“), and its attachment line to the
-  model adds "longer than one prompt: read it in parts and say which parts you read". How to read in parts is not
-  part of that: every system prompt that offers tools says it, whatever the attachments are: call `read_document`
-  again with `part` set to `next_part`, and say plainly which parts were not read. A document that fits one prompt
-  reads as before.
+  model adds "longer than one prompt: read it in parts, only those the question needs, and say which parts you
+  read". How to read in parts is not part of that: every system prompt that offers tools says it, whatever the
+  attachments are: call `read_document` again with `part` set to `next_part`, and say plainly which parts were not
+  read. While workbench offers `search_files`, the prompt also says to find the topics asked about in a long document
+  with it first and to read only the places it finds, rather than paging through the whole document. A document that
+  fits one prompt reads as before.
 - **After the file's period** the measure is emptied with the manifest, and the SPA is served no length
   ([retention.md](retention.md)). A `ready` document still `pending` at start is measured again, as the system
   does (`requeued`); with workbench off at start it is settled `none`.
@@ -359,7 +361,9 @@ the chat's summary (`agent/summary.py`, `AgentLoop._compact`): the draft reads "
 `status` frame, `summarising`, then `answering`), and Stop works. A pass is the call, then its audit record (`ai_call`
 / `chat.summary`), then the stored row; there are at most `MAX_SUMMARY_PASSES` per message, each stored before the
 next. A pass that failed, wrote nothing or was stopped stores nothing, and the message goes on trimmed
-(`context_trimmed`); so it does where the question alone leaves no room, and no compaction is made. The newest earlier
+(`context_trimmed`); so it does where the question alone leaves no room, and no compaction is made. The message's
+wall (`GHOSTWRITER_MESSAGE_WALL`) starts once the passes have ended, so a summary takes none of the tools' time. A
+message stopped during the summary runs no answer round and ends as a stop, never as the `model` error. The newest earlier
 turn stays verbatim where it fits. The summary sits in the system message in a labelled block, cut at a paragraph to a
 quarter of the round's budget, and to the room the system prompt, the tools and the current turn leave, so that it
 never takes a request over the budget (left out when nothing of it fits; neither cut is a notice), with the block's
@@ -386,7 +390,11 @@ account; another owner's chat answers 404, and there is no admin path or
 
 ## Residual
 
-A tool call cut short by the message's wall time may still leave outputs in the
-chat's folder without a card, and so may outputs past a message's 20 cards and
-those of a regenerated answer. `list_files` shows them; they go with the chat,
-or after 7 days.
+A file a tool wrote becomes a card only when its answer ends, and only if it is
+a result: a file written again under its name, and, unless the answer names it
+at its end, a file a later call made into another (it names it in its
+arguments) and an earlier version of a document (a later call wrote one of its
+type under a like name) stay in the chat's folder without a card, and cannot be
+downloaded here. So may the outputs of a tool call cut short by the message's wall time,
+those past a message's 20 cards and those of a regenerated answer. `list_files`
+shows them to the model; they go with the chat, or after 7 days.

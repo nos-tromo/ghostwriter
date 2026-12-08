@@ -74,6 +74,7 @@ from ghostwriter.agent.prompt import (
     MEDIA,
     PAGING,
     PRESENTATIONS,
+    SEARCH,
     SUMMARY_BLOCK,
     SUMMARY_RECORD_BLOCK,
     UNREACHABLE,
@@ -92,6 +93,7 @@ from ghostwriter.agent.tools import (
     cut,
     cut_result,
     echoed_arguments,
+    final_outputs,
     function_tools,
     parse_arguments,
     result_kind,
@@ -617,6 +619,68 @@ def test_a_cut_answer_never_loses_every_part() -> None:
             assert len(body["parts"]) == 1 or not any(part["cut"] for part in body["parts"])  # cut only when alone
 
 
+def _wrote(arguments: str, *names: str) -> tuple[str, tuple[OutputFile, ...]]:
+    """Return a call that wrote files: its arguments, and a file per name, a picture if a png, its id of the name."""
+    return arguments, tuple(
+        _output(
+            name=n,
+            path=f"{FOLDER}/out/{n}",
+            id=n.encode().hex().ljust(32, "0"),
+            mime="image/png" if n.endswith(".png") else "application/octet-stream",
+        )
+        for n in names
+    )
+
+
+@pytest.mark.parametrize(
+    ("writes", "closing", "final"),
+    [
+        ([], "", []),
+        # A chain of versions of a deck: the last one, named or not.
+        ([_wrote("{}", f"folien-{n}.pptx") for n in (1, 2, 3, 4)], "", ["folien-4.pptx"]),
+        (
+            [_wrote("{}", "folien.pptx"), _wrote("{}", "folien_neu.PPTX")],
+            "Das Deck: folien_neu.PPTX",
+            ["folien_neu.PPTX"],
+        ),
+        # Two charts asked for are two results, from one call or from two, whatever they are called.
+        ([_wrote("{}", "a.png", "b.png", "c.png")], "", ["a.png", "b.png", "c.png"]),
+        ([_wrote("{}", "diagramm1.png"), _wrote("{}", "diagramm2.png")], "", ["diagramm1.png", "diagramm2.png"]),
+        # Two documents of one type under names of their own are two results; so are a deck and a table.
+        ([_wrote("{}", "anschreiben.docx"), _wrote("{}", "memo.docx")], "", ["anschreiben.docx", "memo.docx"]),
+        ([_wrote("{}", "deck.pptx"), _wrote("{}", "sums.xlsx")], "", ["deck.pptx", "sums.xlsx"]),
+        # Documents with like names are versions, unless the answer names both at its end, also as Markdown.
+        ([_wrote("{}", "bericht_q1.docx"), _wrote("{}", "bericht_q2.docx")], "", ["bericht_q2.docx"]),
+        (
+            [_wrote("{}", "bericht_q1.docx"), _wrote("{}", "bericht_q2.docx")],
+            "Die Berichte: bericht\\_q1.docx und bericht\\_q2.docx.",
+            ["bericht_q1.docx", "bericht_q2.docx"],
+        ),
+        # A file written again under its name is the later one.
+        ([_wrote("{}", "plot.png"), _wrote("{}", "plot.png", "roh.csv")], "plot.png", ["plot.png", "roh.csv"]),
+        # A chart a later call put on a slide is no result of its own, unless the answer names it.
+        ([_wrote("{}", "chart.png"), _wrote('{"image":"out/chart.png"}', "deck.pptx")], "", ["deck.pptx"]),
+        (
+            [_wrote("{}", "chart.png"), _wrote('{"image":"out/chart.png"}', "deck.pptx")],
+            "Das Deck deck.pptx und das Diagramm chart.png.",
+            ["chart.png", "deck.pptx"],
+        ),
+        ([_wrote("{}", "chart.png"), _wrote('{"title":"Umsatz"}', "deck.pptx")], "", ["chart.png", "deck.pptx"]),
+    ],
+)
+def test_the_final_files_are_the_results_not_the_versions_before_them(
+    writes: list[tuple[str, tuple[OutputFile, ...]]], closing: str, final: list[str]
+) -> None:
+    """Several files are several results; only a file that was overtaken is left out, and a named one never."""
+    assert [output.name for output in final_outputs(writes, closing)] == final
+
+
+def test_the_final_files_are_the_last_twenty_at_most() -> None:
+    """More files than a message shows cards for: the last ones."""
+    names = [f"teil-{n}.docx" for n in range(25)]
+    assert [output.name for output in final_outputs([_wrote("{}", *names)])] == names[5:]
+
+
 @pytest.mark.parametrize(
     ("output", "kind"),
     [
@@ -649,10 +713,10 @@ def test_context_fits_the_budget_with_long_history_and_big_results() -> None:
 def test_the_current_turns_oldest_results_are_cleared_first() -> None:
     """Over the budget with the current turn alone, its oldest results give way; past turns fill what is left."""
     current = [_user("Fasse zusammen"), *_round_with_results(3, chars=12_000)]
-    messages = fit(SYSTEM, TOOLS, [_past_turn(user="Vorher", answer="Ja")], current, budget=9_000)
+    messages = fit(SYSTEM, TOOLS, [_past_turn(user="Vorher", answer="Ja")], current, budget=9_100)
     tools = [m for m in messages if m["role"] == "tool"]
     assert [m["content"] for m in tools] == [CLEARED, "1" * 12_000, "2" * 12_000]
-    assert estimate_tokens(messages) + estimate_tokens(TOOLS) <= 9_000
+    assert estimate_tokens(messages) + estimate_tokens(TOOLS) <= 9_100
     assert _past_users(messages) == ["Vorher"] and current[2]["content"] == "0" * 12_000
 
 
@@ -1366,6 +1430,20 @@ def test_the_prompt_says_how_to_page_with_tools_only() -> None:
     assert PAGING not in bare and "next_part" not in bare
 
 
+def test_the_prompt_says_to_search_a_long_document_with_the_tool_only() -> None:
+    """Searching a long document for the topics asked about follows the paging rule, only while search_files is."""
+    assert SEARCH == (
+        "When the user asks about certain topics of a long document, find them with search_files first and read only "
+        "the places it finds: read_document with part set to a hit's location, or the pages around it."
+    )
+    day = date(2026, 11, 16)
+    searching = system_prompt(today=day, folder=FOLDER, file_days=7, expired=False, search=True)
+    assert searching == f"{SYSTEM} {SEARCH}"
+    seeing = system_prompt(today=day, folder=FOLDER, file_days=7, expired=False, search=True, vision=True)
+    assert seeing == f"{SYSTEM} {SEARCH} {VISION}"
+    assert SEARCH not in system_prompt(today=day, folder=None, file_days=7, expired=False, search=True)
+
+
 def test_the_presentation_sentence_comes_with_the_tool() -> None:
     """The outline-first rule is in the prompt only when write_presentation is offered and tools are.
 
@@ -1505,21 +1583,17 @@ def _clip_manifest(duration_s: float | None, total: int, *, transcript: bool = T
     }
 
 
+#: What a document measured longer than one prompt adds to its line.
+LONG = "longer than one prompt: read it in parts, only those the question needs, and say which parts you read"
+
+
 @pytest.mark.parametrize(
     ("manifest", "too_long", "expected"),
     [
-        (
-            _pdf_manifest(500, []),
-            True,
-            "PDF, 500 pages; longer than one prompt: read it in parts and say which parts you read",
-        ),
-        (
-            _pdf_manifest(500, [3]),
-            True,
-            "PDF, 500 pages; page 3 has no text; longer than one prompt: read it in parts and say which parts you read",
-        ),
-        (None, True, "longer than one prompt: read it in parts and say which parts you read"),
-        ({"kind": "none", "total": 0}, True, "longer than one prompt: read it in parts and say which parts you read"),
+        (_pdf_manifest(500, []), True, f"PDF, 500 pages; {LONG}"),
+        (_pdf_manifest(500, [3]), True, f"PDF, 500 pages; page 3 has no text; {LONG}"),
+        (None, True, LONG),
+        ({"kind": "none", "total": 0}, True, LONG),
         (_pdf_manifest(500, []), False, "PDF, 500 pages"),
         (None, False, None),
     ],
@@ -1529,7 +1603,7 @@ def test_a_long_document_says_to_read_it_in_parts(
     manifest: dict[str, Any] | None, too_long: bool, expected: str | None
 ) -> None:
     """A document longer than one prompt adds the phrase to its facts, or says it alone; else the line is as before."""
-    assert LONGER_THAN_A_PROMPT == "longer than one prompt: read it in parts and say which parts you read"
+    assert LONGER_THAN_A_PROMPT == LONG
     assert attachment_facts("document", manifest, seen=True, name="long-report.pdf", too_long=too_long) == expected
 
 

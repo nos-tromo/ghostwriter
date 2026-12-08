@@ -12,6 +12,7 @@ import logging
 import re
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,6 +22,7 @@ from uuid import uuid4
 import httpx2
 import openai
 import pytest
+from loguru import logger
 from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session
 from typing_extensions import override
@@ -32,7 +34,6 @@ from ghostwriter.agent.limits import (
     HISTORY_RESULT_CHARS,
     MAX_ANSWER_TOKENS,
     MAX_SUMMARY_PASSES,
-    MESSAGE_WALL_S,
     PROMPT_TOKENS,
     REASONING_ANSWER_TOKENS,
     REASONING_PROMPT_TOKENS,
@@ -42,6 +43,7 @@ from ghostwriter.agent.limits import (
 from ghostwriter.agent.loop import (
     CONTEXT_ERROR,
     CONTEXT_REFUSALS,
+    MODEL_ERROR,
     AgentLoop,
     ErrorEvent,
     NoticeEvent,
@@ -54,7 +56,17 @@ from ghostwriter.agent.loop import (
     TurnOutcome,
     _refuses_context,
 )
-from ghostwriter.agent.prompt import CONTINUE, DECK_CHECK, MEDIA, PAGING, PRESENTATIONS, UNREACHABLE, VISION
+from ghostwriter.agent.prompt import (
+    CONTINUE,
+    DECK_CHECK,
+    MEDIA,
+    PAGING,
+    PRESENTATIONS,
+    RESULTS,
+    SEARCH,
+    UNREACHABLE,
+    VISION,
+)
 from ghostwriter.agent.summary import pass_batches
 from ghostwriter.agent.tools import cut
 from ghostwriter.config import Settings
@@ -99,6 +111,7 @@ from tests.fakes import (
 T0 = datetime(2026, 11, 16, tzinfo=UTC)
 CHAT = "c0ffee00-0000-4000-8000-000000000001"
 FOLDER = chat_folder(KEY, CHAT)
+PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 READ_SALES = json.dumps({"path": f"{FOLDER}/sales.xlsx"})
@@ -413,6 +426,17 @@ def _calls(*arguments: str, name: str = "read_document") -> list[dict[str, Any]]
     return [call_chunk(i, f"call_{i}", name, raw) for i, raw in enumerate(arguments)]
 
 
+@contextmanager
+def _logged() -> Iterator[list[tuple[str, str]]]:
+    """Collect what loguru logs at INFO and above, as its level and message."""
+    lines: list[tuple[str, str]] = []
+    sink = logger.add(lambda line: lines.append((line.record["level"].name, line.record["message"])), level="INFO")
+    try:
+        yield lines
+    finally:
+        logger.remove(sink)
+
+
 def _steps(events: list[TurnEvent]) -> list[StepEvent]:
     return [e for e in events if isinstance(e, StepEvent)]
 
@@ -497,13 +521,102 @@ def test_outputs_become_result_cards(loop_env: LoopEnv) -> None:
 
 
 def test_the_cards_of_a_message_are_capped(loop_env: LoopEnv) -> None:
-    """At most 20 cards per message, counted over all its calls; the model still reads every call's text."""
+    """At most 20 cards per message, the last of all its calls' files; the model still reads every call's text."""
     outputs = tuple(_file(f"teil-{n}.docx", DOCX, 100, id=f"{n:032x}") for n in range(15))
-    more = tuple(_file(f"mehr-{n}.docx", DOCX, 100, id=f"{n + 100:032x}") for n in range(15))
+    more = tuple(_file(f"mehr-{n}.pdf", "application/pdf", 100, id=f"{n + 100:032x}") for n in range(15))
     loop_env.workbench.answers = [ToolResult("erste", outputs), ToolResult("zweite", more)]
     events = loop_env.run(_calls('{"code": "a()"}', '{"code": "b()"}', name="run_python"), [text_chunk("Fertig.")])
-    assert len([e for e in events if isinstance(e, ResultEvent)]) == 20
+    cards = [e.result.name for e in events if isinstance(e, ResultEvent)]
+    assert cards == [*(f"teil-{n}.docx" for n in range(10, 15)), *(f"mehr-{n}.pdf" for n in range(15))]
     assert [m["content"] for m in loop_env.sent(2) if m["role"] == "tool"] == ["erste", "zweite"]
+
+
+def _deck(n: int) -> OutputFile:
+    """Return the nth version of a deck, a file of its own."""
+    return _file(f"deck_{n}.pptx", PPTX, 170_000 + n, id=f"{n:032x}")
+
+
+def _cards(loop_env: LoopEnv) -> list[str]:
+    """Return the names of the answer's stored cards."""
+    return [result.name for result in loop_env.store.chat_detail("user-a", CHAT).messages[-1].results]
+
+
+def test_only_the_last_version_is_a_card_and_only_once_the_answer_ends(loop_env: LoopEnv) -> None:
+    """A deck written three times: no card while the answer is at work, then the last one, after the text."""
+    during: list[list[str]] = []
+    loop_env.workbench.answers = [
+        ToolResult("erste", (_deck(1),)),
+        _then(lambda: during.append(_cards(loop_env)), ToolResult("zweite", (_deck(2),))),
+        _then(lambda: during.append(_cards(loop_env)), ToolResult("dritte", (_deck(3),))),
+    ]
+    rounds = [_calls('{"title": "Bericht"}', name="write_presentation") for _ in range(3)]
+    events = loop_env.run(*rounds, [text_chunk("Das Deck ist deck_3.pptx.")])
+    assert during == [[], []]
+    assert [type(e).__name__ for e in events[-2:]] == ["TokenEvent", "ResultEvent"]
+    assert [e.result.name for e in events if isinstance(e, ResultEvent)] == _cards(loop_env) == ["deck_3.pptx"]
+    # A download finds a file by its card: an earlier version has none.
+    assert loop_env.store.find_file("user-a", CHAT, _deck(3).id) is not None
+    assert loop_env.store.find_file("user-a", CHAT, _deck(1).id) is None
+
+
+def test_the_cards_come_before_the_file_notices_and_the_error(loop_env: LoopEnv) -> None:
+    """An answer that ends in the model error still gives the file its calls left, before the error."""
+    loop_env.workbench.answers = [ToolResult("erste", (_deck(1),)), ToolResult("zweite", (_deck(2),))]
+    rounds = [_calls('{"title": "Bericht"}', name="write_presentation") for _ in range(2)]
+    events = loop_env.run(*rounds, _router_error())
+    assert [type(e).__name__ for e in events[-2:]] == ["ResultEvent", "ErrorEvent"]
+    assert _cards(loop_env) == ["deck_2.pptx"]
+
+
+def test_a_stopped_answer_gives_the_file_it_had(loop_env: LoopEnv) -> None:
+    """A stop while the second version is written: that version is the card, and no round follows."""
+    loop_env.workbench.answers = [
+        ToolResult("erste", (_deck(1),)),
+        _then(loop_env.cancel.set, ToolResult("zweite", (_deck(2),))),
+    ]
+    rounds = [_calls('{"title": "Bericht"}', name="write_presentation") for _ in range(2)]
+    events = loop_env.run(*rounds, [text_chunk("nie")])
+    assert isinstance(events[-1], ResultEvent) and _cards(loop_env) == ["deck_2.pptx"]
+    assert len(loop_env.fake.calls) == 2
+
+
+def test_a_record_that_cannot_be_written_loses_no_file(loop_env: LoopEnv) -> None:
+    """The turn ends on the failed record, raised as before; the file a call had written is a card all the same."""
+    loop_env.workbench.answers = [_then(lambda: loop_env.audit.failing.add("model"), ToolResult("erste", (_deck(1),)))]
+    with pytest.raises(AuditWriteError):
+        loop_env.run(_calls('{"title": "Bericht"}', name="write_presentation"), [text_chunk("Fertig.")])
+    assert _cards(loop_env) == ["deck_1.pptx"]
+
+
+def test_two_charts_from_two_calls_are_two_cards(loop_env: LoopEnv) -> None:
+    """Several files asked for are several results: each call's chart is a card when the answer ends."""
+    loop_env.workbench.answers = [
+        ToolResult("erste", (_file("diagramm1.png", "image/png", 2048, id="a" * 32),)),
+        ToolResult("zweite", (_file("diagramm2.png", "image/png", 2048, id="b" * 32),)),
+    ]
+    rounds = [_calls('{"code": "plot()"}', name="run_python") for _ in range(2)]
+    loop_env.run(*rounds, [text_chunk("Hier sind die beiden Diagramme.")])
+    assert _cards(loop_env) == ["diagramm1.png", "diagramm2.png"]
+
+
+def test_a_file_the_answer_names_at_its_end_is_a_result(loop_env: LoopEnv) -> None:
+    """What the answer says after its last file was written names its results; what it said before does not."""
+    q1, q2 = (_file(f"bericht_q{n}.docx", DOCX, 9_000, id=f"{n:032x}") for n in (1, 2))
+    loop_env.workbench.answers = [ToolResult("erste", (q1,)), ToolResult("zweite", (q2,))]
+    write = '{"title": "Bericht"}'
+    narrated = [text_chunk("Ich schreibe bericht_q1.docx."), *_calls(write, name="write_document")]
+    loop_env.run(narrated, _calls(write, name="write_document"), [text_chunk("Fertig.")])
+    assert _cards(loop_env) == ["bericht_q2.docx"]
+    loop_env.workbench.answers = [ToolResult("erste", (q1,)), ToolResult("zweite", (q2,))]
+    closing = [text_chunk("Die Berichte: bericht_q1.docx und bericht_q2.docx.")]
+    loop_env.run(_calls(write, name="write_document"), _calls(write, name="write_document"), closing)
+    assert _cards(loop_env) == ["bericht_q1.docx", "bericht_q2.docx"]
+
+
+def test_the_prompt_says_which_files_the_user_gets(loop_env: LoopEnv) -> None:
+    """With tools, the prompt says that files are shown when the answer ends, and which."""
+    loop_env.run([text_chunk("Hallo!")])
+    assert RESULTS in loop_env.sent(1)[0]["content"]
 
 
 def test_the_model_reads_workbenchs_text_and_never_a_preview(loop_env: LoopEnv) -> None:
@@ -553,12 +666,20 @@ def test_a_workbench_busy_twice_tells_the_model_to_say_so(loop_env: LoopEnv) -> 
     )
 
 
-def test_a_busy_workbench_is_not_tried_again_without_the_time_for_it(loop_env: LoopEnv) -> None:
-    """With 151 s of the wall left, 149 after the pause, a retry could outlast its 150 s: none is sent."""
+def test_a_busy_retry_takes_what_is_left_of_the_wall(loop_env: LoopEnv) -> None:
+    """With 151 s of the wall left, the retry after the pause goes with the 149 s left as its timeout."""
     busy = ToolFailure("queue_full", "busy, retry later", True)
-    loop_env.workbench.answers = [_then(_at(loop_env.clock, 149.0), busy)]
+    loop_env.workbench.answers = [_then(_at(loop_env.clock, 149.0), busy), RESULT]
+    loop_env.run(_calls(READ_SALES), [text_chunk("Summe: 42")])
+    assert [sent.timeout_s for sent in loop_env.workbench.calls] == [150.0, 149.0]
+
+
+def test_a_busy_workbench_is_not_tried_again_without_the_time_for_it(loop_env: LoopEnv) -> None:
+    """With 11 s of the wall left, 9 after the pause, below the 10 s a call needs: no retry is sent."""
+    busy = ToolFailure("queue_full", "busy, retry later", True)
+    loop_env.workbench.answers = [_then(_at(loop_env.clock, 289.0), busy)]
     events = loop_env.run(_calls(READ_SALES), [text_chunk("Später.")])
-    assert len(loop_env.workbench.calls) == 1 and loop_env.clock.t == 149.0
+    assert len(loop_env.workbench.calls) == 1 and loop_env.clock.t == 289.0
     assert [s.step.status for s in _steps(events)] == ["running", "error"]
     assert loop_env.audit.log == ["model:1:ok", "disclose:read_document:1:1", "model:2:ok"]
 
@@ -752,10 +873,57 @@ def test_after_eight_rounds_the_model_must_answer(loop_env: LoopEnv) -> None:
 
 
 def test_a_round_offered_no_tools_ends_the_turn(loop_env: LoopEnv) -> None:
-    """A round offered no tools is the last, even if it asks for a call anyway."""
+    """A round offered no tools is the last; a call it asks for anyway is not run, and the answer ends in an error."""
     rounds: list[Round] = [_calls(READ_SALES) for _ in range(9)]
-    loop_env.run(*rounds)
+    with _logged() as lines:
+        events = loop_env.run(*rounds)
     assert len(loop_env.fake.calls) == 9 and len(loop_env.workbench.calls) == 8
+    assert events[-1] == ErrorEvent("model", MODEL_ERROR)
+    assert ("INFO", "Round 9 is offered no tools: round limit") in lines
+    assert ("WARNING", "Round 9 ended the answer without a result: 0 characters, 1 calls not run") in lines
+
+
+def test_the_tool_rounds_follow_the_setting(loop_env: LoopEnv) -> None:
+    """GHOSTWRITER_MAX_TOOL_ROUNDS sets how many rounds may call tools."""
+    loop_env.settings = dataclasses.replace(loop_env.settings, max_tool_rounds=2)
+    loop_env.run(_calls(READ_SALES), _calls(READ_SALES), [text_chunk("Summe: 42")])
+    assert ["tools" in call for call in loop_env.fake.calls] == [True, True, False]
+
+
+def test_the_wall_follows_the_setting(loop_env: LoopEnv) -> None:
+    """GHOSTWRITER_MESSAGE_WALL sets the wall: at 500 s of 600, a call is still sent, with the 100 s left."""
+    loop_env.settings = dataclasses.replace(loop_env.settings, message_wall_s=600.0)
+    loop_env.audit.on_model = lambda round: _at(loop_env.clock, 500.0)() if round == 1 else None
+    loop_env.run(_calls(READ_SALES), [text_chunk("Summe: 42")])
+    assert [call.timeout_s for call in loop_env.workbench.calls] == [100.0]
+
+
+@pytest.mark.parametrize("last", [[], [text_chunk("  ")]], ids=["nothing", "blank"])
+def test_a_last_round_without_text_is_an_error(loop_env: LoopEnv, last: list[Chunk]) -> None:
+    """A turn whose last round says nothing ends with the model error, after what earlier rounds said."""
+    with _logged() as lines:
+        events = loop_env.run([text_chunk("Ich lese."), *_calls(READ_SALES)], last)
+    assert events[-1] == ErrorEvent("model", MODEL_ERROR)
+    assert loop_env.stored().startswith("Ich lese.")
+    assert any(level == "WARNING" and "Round 2 ended the answer without a result" in line for level, line in lines)
+
+
+def test_a_last_round_at_its_cap_without_text_is_an_answer_cut(loop_env: LoopEnv) -> None:
+    """A last round that spent its cap and said nothing is told as answer_cut, not as an error too."""
+    events = loop_env.run([usage_chunk(900, MAX_ANSWER_TOKENS, "served-model")])
+    assert events == [NoticeEvent("answer_cut")]
+
+
+def test_each_round_and_each_call_not_sent_is_logged(loop_env: LoopEnv) -> None:
+    """Each round logs its end, time, calls and tokens; a refused call its place, its reason and the tool."""
+    with _logged() as lines:
+        loop_env.run(
+            [*_calls("[1]"), usage_chunk(900, 40, "served-model")],
+            [text_chunk("Summe: 42"), usage_chunk(900, 12, "served-model")],
+        )
+    assert ("INFO", "Model round 1 ended at 0 s: None, 1 calls, 40 output tokens") in lines
+    assert ("INFO", "Call 1 of round 1 not sent: bad_arguments (read_document)") in lines
+    assert ("INFO", "Model round 2 ended at 0 s: None, 0 calls, 12 output tokens") in lines
 
 
 def test_tools_stop_at_the_wall_time(loop_env: LoopEnv) -> None:
@@ -776,14 +944,15 @@ def test_tools_are_offered_until_ten_seconds_before_the_wall(loop_env: LoopEnv, 
     assert ("tools" in loop_env.fake.calls[1]) is offered
 
 
-@pytest.mark.parametrize(("elapsed", "sent"), [(150.0, True), (151.0, False)])
-def test_a_call_starts_only_with_its_timeout_left(loop_env: LoopEnv, elapsed: float, sent: bool) -> None:
-    """A call is sent only while its 150 s fit in the wall; otherwise tools are withdrawn for the message."""
+@pytest.mark.parametrize(("elapsed", "timeout"), [(150.0, 150.0), (151.0, 149.0), (290.0, 10.0), (291.0, None)])
+def test_a_call_takes_what_is_left_of_the_wall(loop_env: LoopEnv, elapsed: float, timeout: float | None) -> None:
+    """A call goes while 10 s of the wall are left, its timeout cut to them; later, tools are withdrawn."""
     loop_env.audit.on_model = lambda round: _at(loop_env.clock, elapsed)() if round == 2 else None
     loop_env.run(_calls(READ_SALES), _calls(READ_SALES), [text_chunk("Summe: 42")])
-    assert len(loop_env.workbench.calls) == (2 if sent else 1)
-    assert ("tools" in loop_env.fake.calls[2]) is sent
-    if not sent:
+    sent = [call.timeout_s for call in loop_env.workbench.calls]
+    assert sent == ([150.0] if timeout is None else [150.0, timeout])
+    assert ("tools" in loop_env.fake.calls[2]) is (timeout is not None)
+    if timeout is None:
         assert json.loads(loop_env.sent(3)[-1]["content"])["error"] == "no_time"
 
 
@@ -843,6 +1012,14 @@ def test_an_unreachable_workbench_tells_no_attachment_unread(loop_env: LoopEnv) 
     events = loop_env.run([text_chunk("Bitte später.")], workbench=FakeWorkbench(tools=()), attach=[notes])
     assert events == [NoticeEvent("tools_unavailable"), TokenEvent("Bitte später.")]
     assert loop_env.notices() == [{"code": "tools_unavailable"}]
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["search_files listed", "search_files not listed"])
+def test_the_search_rule_comes_with_search_files(loop_env: LoopEnv, listed: bool) -> None:
+    """The prompt says to search a long document first only while workbench lists search_files."""
+    tools = [tool for tool in contract_tools() if listed or tool.name != "search_files"]
+    loop_env.run([text_chunk("Hallo!")], workbench=FakeWorkbench(tools=tools))
+    assert (SEARCH in loop_env.sent(1)[0]["content"]) is listed
 
 
 def test_with_workbench_the_prompt_names_the_chats_folder(loop_env: LoopEnv) -> None:
@@ -2586,7 +2763,8 @@ def test_a_stop_during_the_summary_stores_nothing_and_starts_no_round(
 ) -> None:
     """A stop in the summary's call ends the turn as a stop before the first token: no summary, no round.
 
-    A stopped pass is no empty one: nothing is logged of it.
+    A stopped pass is no empty one: nothing is logged of it. A message with no round is no answer without a result
+    either: no model error.
     """
     _summaries_on(loop_env)
     _chat_of(loop_env, 14)
@@ -2597,6 +2775,7 @@ def test_a_stop_during_the_summary_stores_nothing_and_starts_no_round(
 
     events = loop_env.run([text_chunk(SUMMARY), finish_chunk("length"), stop], [text_chunk("nie")])
     assert events == OPENED and EMPTY_PASS not in loguru_caplog.text
+    assert "without a result" not in loguru_caplog.text
     assert len(loop_env.fake.calls) == 1 and loop_env.store.summary(CHAT) is None
     stopped = loop_env.audit.passes[0]
     assert stopped is not None and stopped.stopped
@@ -2634,19 +2813,82 @@ def test_an_audit_failure_of_the_summary_ends_the_turn_and_stores_no_summary(loo
     assert loop_env.stored() == ""
 
 
-def test_the_wall_starts_after_the_summary(loop_env: LoopEnv) -> None:
-    """The time the summary took is not the tools': its first round still offers them, and a call still runs."""
+@pytest.mark.parametrize("ended", ["stored", "empty"])
+def test_the_wall_starts_after_the_summary(loop_env: LoopEnv, ended: str) -> None:
+    """The time the summary took is not the tools', at the wall GHOSTWRITER_MESSAGE_WALL sets, however it ended.
+
+    A summary that ran past that wall leaves the first round its tools, and the call its whole timeout.
+    """
+    _summaries_on(loop_env, message_wall_s=600.0)
+    _chat_of(loop_env, 14)
+
+    def late() -> Chunk:
+        loop_env.clock.t = 600.0 + 30
+        return usage_chunk(30_000, 40, "served-model")
+
+    summarised = text_chunk(SUMMARY) if ended == "stored" else reasoning_chunk("Ich fasse zusammen.")
+    loop_env.workbench.answers = [RESULT]
+    events = loop_env.run([summarised, late], _calls(READ_SALES), [text_chunk("Summe: 42")])
+    assert events[:2] == OPENED and events[-1] == TokenEvent("Summe: 42")
+    assert (loop_env.store.summary(CHAT) is not None) is (ended == "stored")
+    assert loop_env.fake.calls[1]["tools"] and [call.timeout_s for call in loop_env.workbench.calls] == [150.0]
+
+
+@pytest.mark.parametrize(("elapsed", "timeout"), [(151.0, 149.0), (290.0, 10.0), (291.0, None)])
+def test_the_tool_cutoff_counts_from_the_end_of_the_summary(
+    loop_env: LoopEnv, elapsed: float, timeout: float | None
+) -> None:
+    """After a summary of 200 s, a call takes what is left of the 300 s wall counted from the summary's end.
+
+    It goes while 10 s of that are left; later, it is refused unsent and the next round is offered no tools.
+    """
     _summaries_on(loop_env)
     _chat_of(loop_env, 14)
 
     def late() -> Chunk:
-        loop_env.clock.t = MESSAGE_WALL_S + 30
+        loop_env.clock.t = 200.0
         return usage_chunk(30_000, 40, "served-model")
 
+    loop_env.audit.on_model = lambda round: _at(loop_env.clock, 200.0 + elapsed)() if round == 1 else None
     loop_env.workbench.answers = [RESULT]
-    events = loop_env.run([text_chunk(SUMMARY), late], _calls(READ_SALES), [text_chunk("Summe: 42")])
-    assert events[:2] == OPENED and events[-1] == TokenEvent("Summe: 42")
-    assert loop_env.fake.calls[1]["tools"] and len(loop_env.workbench.calls) == 1
+    loop_env.run([text_chunk(SUMMARY), late], _calls(READ_SALES), [text_chunk("Summe: 42")])
+    assert [call.timeout_s for call in loop_env.workbench.calls] == ([] if timeout is None else [timeout])
+    assert ("tools" in loop_env.fake.calls[2]) is (timeout is not None)
+    if timeout is None:
+        assert json.loads(loop_env.sent(3)[-1]["content"])["error"] == "no_time"
+
+
+def test_an_answer_round_stopped_after_a_summary_is_a_stop(
+    loop_env: LoopEnv, loguru_caplog: pytest.LogCaptureFixture
+) -> None:
+    """A stop in the first answer round, before any text, keeps the summary and is a stop, never the model error."""
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 14)
+
+    def stop() -> Chunk:
+        loop_env.cancel.set()
+        return text_chunk("nie")
+
+    events = loop_env.run(SUMMARISED, [stop, finish_chunk("stop")])
+    assert events == OPENED and loop_env.stored() == ""
+    assert loop_env.store.summary(CHAT) is not None
+    stopped = loop_env.audit.rounds[-1]
+    assert stopped is not None and stopped.stopped and not stopped.text
+    assert "without a result" not in loguru_caplog.text
+
+
+@pytest.mark.parametrize("ended", ["failed", "empty"])
+def test_a_trimmed_message_after_a_summary_that_gave_way_ends_as_any_other(loop_env: LoopEnv, ended: str) -> None:
+    """A pass that failed or wrote nothing leaves the message trimmed, and its rounds under the usual rules.
+
+    A last round that says nothing is the model error, after the trim's notice.
+    """
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 14)
+    thought: Round = [reasoning_chunk("Ich fasse zusammen."), usage_chunk(30_000, 900, "served-model")]
+    events = loop_env.run(_router_error() if ended == "failed" else thought, [])
+    assert events == [*OPENED, NoticeEvent("context_trimmed"), ErrorEvent("model", MODEL_ERROR)]
+    assert loop_env.store.summary(CHAT) is None
 
 
 def test_passes_are_capped_and_each_is_stored(loop_env: LoopEnv) -> None:
@@ -2782,6 +3024,22 @@ def test_a_continuation_reads_the_summary_and_replays_only_turns_after_it(loop_e
     assert [turn.question.split(":")[0] for turn in past] == ["4", "5", "Summe der Spalte B"]
     estimate = next_prompt_tokens(went_on[0]["content"], loop_env.fake.calls[0]["tools"], past)
     assert _stored_estimate(loop_env) == estimate
+
+
+def test_a_continuation_never_compacts_nor_ends_as_an_answer_without_a_result(loop_env: LoopEnv) -> None:
+    """Continue in a chat over its budget, summaries on, folds nothing; its round, offered no tool, is no model error.
+
+    A stray call after its text is not run, and the text it wrote is the answer's: the cut is gone.
+    """
+    _chat_of(loop_env, 14)
+    loop_env.run(CUT)
+    assert loop_env.notices() == [{"code": "context_trimmed"}, {"code": "answer_cut"}]
+    _summaries_on(loop_env)
+    stray = [call_chunk(0, "call_0", "read_document", READ_SALES), finish_chunk("tool_calls")]
+    events = loop_env.go_on([text_chunk(" weiter."), *stray, usage_chunk(900, 40, "served-model")])
+    assert events == [TokenEvent(" weiter.")]
+    assert len(loop_env.fake.calls) == 2 and loop_env.store.summary(CHAT) is None and loop_env.workbench.calls == []
+    assert loop_env.stored() == "Kapitel 1 … und weiter." and loop_env.notices() == [{"code": "context_trimmed"}]
 
 
 def test_a_regenerated_answer_reads_the_summary(loop_env: LoopEnv) -> None:

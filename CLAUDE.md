@@ -114,7 +114,9 @@ context is, a ring, from the estimate stored with the last answer. Reference:
   when its count was capped or its `chars` over `CHARS_PER_TOKEN` pass the prompt
   budget: the tile warns and its attachment line adds `LONGER_THAN_A_PROMPT`.
   `PAGING` does not depend on it: every system prompt that offers tools holds
-  it, so the model reads on whenever `read_document` answers with `next_part`.
+  it, so the model reads on whenever `read_document` answers with `next_part`;
+  while workbench lists `search_files`, `SEARCH` follows it: for some topics of
+  a long document, search first and read only the places found.
   What the model read of a file comes from the `units` of the parts it was
   given, never from a part cut here; a file with a part cut, or one whose
   `units` are no span, is told read in part without a number, never a wrong one.
@@ -177,8 +179,8 @@ context is, a ring, from the estimate stored with the last answer. Reference:
 | `ghostwriter/agent/stream.py`, `reasoning.py` | one streamed round; reasoning stripped (docint's) |
 | `ghostwriter/agent/context.py` | the prompt fitted to the budget; follow-ups replayed in two passes, the thinning (each earlier turn taken in its base form, bare, newest first, then raised to the richest form that fits); `FitReport` (the earlier turns there were, those replayed and `thinned_turns`, from the first round); `with_summary` (the summary's block in the system message, cut to its room), `strip_tags` (the block's tags out of a summary), `cut_at_paragraph` (counted as a prompt counts), `base_tokens` (a turn in its base form, as the fold plan sizes it); `next_prompt_tokens` and `finished_turn` (the estimate of the next prompt, counted as `fit` sizes); `continuation` (a continued turn's messages); `LONGER_THAN_A_PROMPT` in a document's line |
 | `ghostwriter/agent/images.py` | image refs, their token estimate, the notes where one gives way, the `ImageBank` and `materialise` (refs to data URLs, as a round goes out) |
-| `ghostwriter/agent/tools.py` | tools as OpenAI functions; arguments read; what the model reads back |
-| `ghostwriter/agent/prompt.py` | the system prompt; `FILES` (work on the attached files with the tools, in this answer); `UNREACHABLE` (workbench on, no tool: ask to send again); `PAGING` (read a long document in parts, say which); `CONTINUE` (the instruction for a provider that does not go on in the answer's own message); `SUMMARY_BLOCK` (a summary of the two sections, its first, the user's requests, binding) and `SUMMARY_RECORD_BLOCK` (any other shape, a record alone); `SUMMARISE` (a summary pass's instruction) |
+| `ghostwriter/agent/tools.py` | tools as OpenAI functions; arguments read; what the model reads back; `final_outputs` (the files of an answer that become its cards when it ends: its results, as many as there are, never the versions before them) |
+| `ghostwriter/agent/prompt.py` | the system prompt; `FILES` (work on the attached files with the tools, in this answer); `UNREACHABLE` (workbench on, no tool: ask to send again); `PAGING` (read a long document in parts, say which); `SEARCH` (search a long document for the topics asked about first, while `search_files` is offered); `RESULTS` (files are shown when the answer ends, the results only; name them after the last call); `CONTINUE` (the instruction for a provider that does not go on in the answer's own message); `SUMMARY_BLOCK` (a summary of the two sections, its first, the user's requests, binding) and `SUMMARY_RECORD_BLOCK` (any other shape, a record alone); `SUMMARISE` (a summary pass's instruction) |
 | `ghostwriter/api/chats.py` | list, create, read, rename, delete |
 | `ghostwriter/api/messages.py` | send, regenerate and continue (SSE; the `status` frame around a compaction), stop |
 | `ghostwriter/api/files.py` | attachments and downloads |
@@ -300,12 +302,28 @@ the sweep. Never add workers or replicas.
    without their tool rounds) and `context_trimmed` before any text;
    `images_dropped` where it happens; `answer_cut` after the text, when the last
    round, one without calls, ended at its token cap; then, once the rounds have
-   ended (a stop or a model error too), `document_partial` for each attachment
-   of the chat that `read_document` read only in part, and `document_unread` for
-   each attachment of the question no call opened, none of either after a
+   ended (a stop or a model error too), the answer's `result` cards: a file a
+   call wrote is no card and cannot be downloaded while the answer is at work,
+   and then its results are given, as many as there are, never the versions
+   before them (`tools.final_outputs`: a file is left out when a later call
+   wrote one of its name, or, unless the answer names it after its last file was
+   written, when a later writing call names it in its arguments or it is a
+   document and a later call wrote one of its type under a like name; pictures
+   from several calls all stay; `prompt.RESULTS` asks the model to name its
+   results); then `document_partial` for each attachment of the chat that
+   `read_document` read only in part, and `document_unread` for each attachment
+   of the question no call opened, none of either after a
    `run_python` or `search_files` call (they read files without naming them),
    and none after `tools_unavailable`; an `error` is last, `not_stored` when the
-   answer's row could not be written (`TurnOutcome.stored`). `final` carries
+   answer's row could not be written (`TurnOutcome.stored`), `model` too when
+   the last round asked for calls it was not offered or said nothing
+   (`loop._ended_empty`). A call goes while `TOOL_CUTOFF_S` of the wall
+   (`GHOSTWRITER_MESSAGE_WALL`, 300 s) is left, its timeout cut to what is left;
+   `GHOSTWRITER_MAX_TOOL_ROUNDS` (8) rounds may offer tools. The wall starts
+   once a compaction's passes have ended, so a summary takes none of the tools'
+   time; a message stopped during the summary runs no round and ends as a stop,
+   never the `model` error. Each round, each call not sent and each round
+   offered no tools is logged with its reason. `final` carries
    `context_estimate`, the estimated tokens of the next prompt, as stored with
    the answer (`null` for a turn stopped before it began). A stop or a
    disconnect sets the turn's event: the call in flight finishes and is stored,
