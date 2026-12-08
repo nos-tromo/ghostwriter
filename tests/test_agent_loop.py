@@ -2642,6 +2642,46 @@ def test_passes_are_capped_and_each_is_stored(loop_env: LoopEnv) -> None:
     assert summary.turns == sum(len(batch) for batch in batches) and summary.through == batches[-1][-1].end_id
 
 
+def test_a_question_alone_over_the_budget_folds_nothing(
+    loop_env: LoopEnv, loguru_caplog: pytest.LogCaptureFixture
+) -> None:
+    """A question that leaves no room for any turn calls no summariser: the round goes as before, trimmed and told.
+
+    Folding could not make room for it, and would move the anchor for nothing. The over-budget warning is logged once.
+    """
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 3)
+    events = loop_env.run([text_chunk("Zu lang.")], content="Größe " * 20_000)
+    assert events == [NoticeEvent("context_trimmed"), TokenEvent("Zu lang.")]
+    assert len(loop_env.fake.calls) == 1 and loop_env.audit.log == ["model:1:ok"]
+    assert loop_env.store.summary(CHAT) is None
+    warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "over the prompt budget" in warnings[0]
+
+
+def test_a_summary_rolls_over_the_one_stored(loop_env: LoopEnv) -> None:
+    """A chat with a summary folds on from it: the pass reads it, and the new one covers its turns and the folded."""
+    earlier = "## Wünsche\nKurz antworten.\n\n## Protokoll\nKai 3 ist gesperrt."
+    _summaries_on(loop_env)
+    first = _chat_of(loop_env, 3)
+    loop_env.store.set_summary(CHAT, through=first[-1], content=earlier, turns=3)
+    later = _chat_of(loop_env, 14, first=3)
+    events = loop_env.run(SUMMARISED, [text_chunk("Summe: 42")])
+    assert events == [*OPENED, TokenEvent("Summe: 42")]
+    summariser, answered = loop_env.fake.calls
+    asked = summariser["messages"][1]["content"]
+    assert asked.startswith(f"<summary>\n{earlier}\n</summary>")
+    assert "User: 3: Größe" in asked and not any(f"User: {n}: Größe" in asked for n in range(3))
+    folded = re.fullmatch(r"summary:1:(\d+):ok", loop_env.audit.log[0])
+    assert folded is not None
+    count = int(folded.group(1))
+    summary = loop_env.store.summary(CHAT)
+    assert summary is not None and summary.content == SUMMARY
+    assert summary.turns == 3 + count and summary.through == later[count - 1]
+    assert _asked_first(answered["messages"]) == [*(str(n) for n in range(3 + count, 17)), "Summe der Spalte B"]
+    assert "Kai 3" not in answered["messages"][0]["content"]
+
+
 def test_summaries_off_never_call_the_summariser(loop_env: LoopEnv) -> None:
     """With summaries off, a long chat is trimmed and told as before, and no summary call is made."""
     _chat_of(loop_env, 30)

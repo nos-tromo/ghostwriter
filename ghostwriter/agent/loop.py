@@ -1046,8 +1046,10 @@ class AgentLoop:
     ) -> Generator[TurnEvent]:
         """Fold the oldest earlier turns into the chat's summary when the first round would leave turns out.
 
-        A dry fit of the question alone, with the first round's offer and sight, tells whether earlier turns would
-        be left out. Only then, with summaries on, are the turns :func:`~ghostwriter.agent.summary.fold_plan` names
+        A question that leaves no room beside the system prompt and the tools folds nothing: no summary could make
+        room for it. Otherwise a dry fit of the question alone, with the first round's offer and sight, tells whether
+        earlier turns would be left out. Only then, with summaries on, are the turns
+        :func:`~ghostwriter.agent.summary.fold_plan` names
         folded: in passes of :func:`~ghostwriter.agent.summary.pass_batches`, at most ``MAX_SUMMARY_PASSES``, each
         sized for a round without thinking. Each pass is one call without tools or thinking, in up to
         ``SUMMARY_TOKENS``, with the turn's headers and stop; it is recorded once it ended, and then stored, anchored
@@ -1073,14 +1075,18 @@ class AgentLoop:
         """
         if not self._settings.summary:
             return
-        report = FitReport()
-        request.fitted([question], sight, tooled=True, report=report)
-        if not report.trimmed:
-            return
         offer = request.offer(sight)
         head = [{"role": "system", "content": offer.system}, question]
         tools = estimate_tokens(offer.tools) if offer.tools else 0
         room = request.budget - messages_tokens(head, sight.budget) - tools
+        # A question that leaves no room for any turn gains nothing from a summary; nor is the dry fit made, which
+        # would log the question over the budget before the first round does.
+        if room <= 0:
+            return
+        report = FitReport()
+        request.fitted([question], sight, tooled=True, report=report)
+        if not report.trimmed:
+            return
         plan = fold_plan(room=room, budget=request.budget, past=request.past, images=sight.budget)
         if plan.count == 0:
             return
