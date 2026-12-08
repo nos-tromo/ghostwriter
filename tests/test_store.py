@@ -18,7 +18,7 @@ from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from ghostwriter.db import init_db, make_engine
 from ghostwriter.main import create_app
-from ghostwriter.models import Attachment, Chat, FileMark, Message, Result, ToolStep
+from ghostwriter.models import Attachment, Chat, FileMark, Message, Result, Summary, ToolStep
 from ghostwriter.schemas import AttachmentOut, LengthOut, MeasureState, NoticeOut, ResultOut, StepOut, TablePreviewOut
 from ghostwriter.store import (
     STORED_MANIFEST_KEYS,
@@ -1318,3 +1318,165 @@ def test_the_app_opens_the_store_and_applies_the_period(client: TestClient) -> N
     assert isinstance(store, ChatStore)
     chat = store.create_chat("user-a")
     assert chat.expires_at is not None and chat.expires_at - chat.created_at == 90 * DAY
+
+
+def _turns(store: ChatStore, chat_id: str, count: int) -> list[tuple[str, str]]:
+    """Write ``count`` plain turns and return each one's question id and answer id."""
+    ids: list[tuple[str, str]] = []
+    for n in range(count):
+        question = store.add_user_message("user-a", chat_id, f"Frage {n + 1}", [])
+        answer = store.start_assistant_message(chat_id)
+        store.finish_assistant_message(answer, f"Antwort {n + 1}")
+        ids.append((question.id, answer))
+    return ids
+
+
+def test_a_summary_is_set_read_and_replaced(store: ChatStore, clock: Clock) -> None:
+    """A chat has no summary until one is set; setting another replaces it, anchor and all."""
+    chat = store.create_chat("user-a")
+    ids = _turns(store, chat.id, 3)
+    assert store.summary(chat.id) is None
+    clock.now = T0 + DAY
+    first = store.set_summary(chat.id, through=ids[0][1], content="Zwei Saetze zum Hafen.", turns=1)
+    assert (first.through, first.content, first.turns, first.created_at) == (
+        ids[0][1],
+        "Zwei Saetze zum Hafen.",
+        1,
+        T0 + DAY,
+    )
+    clock.now = T0 + 2 * DAY
+    store.set_summary(chat.id, through=ids[1][1], content="Mehr zum Hafen.", turns=2)
+    assert store.summary(chat.id) == first.model_copy(
+        update={"through": ids[1][1], "content": "Mehr zum Hafen.", "turns": 2, "created_at": T0 + 2 * DAY}
+    )
+
+
+def test_set_summary_refuses_a_message_of_another_chat(store: ChatStore) -> None:
+    """The anchor must be a message of the chat itself; nothing is written otherwise."""
+    chat, other = store.create_chat("user-a"), store.create_chat("user-a")
+    foreign = _turns(store, other.id, 1)[0][1]
+    with pytest.raises(LookupError):
+        store.set_summary(chat.id, through=foreign, content="x", turns=1)
+    with pytest.raises(LookupError):
+        store.set_summary(chat.id, through=str(uuid4()), content="x", turns=1)
+    assert store.summary(chat.id) is None
+
+
+def test_past_turns_start_after_the_summary(store: ChatStore) -> None:
+    """With the anchor at turn 2's answer, a fifth question is replayed turns 3 and 4 only."""
+    chat = store.create_chat("user-a")
+    ids = _turns(store, chat.id, 4)
+    store.set_summary(chat.id, through=ids[1][1], content="Turn eins und zwei.", turns=2)
+    store.add_user_message("user-a", chat.id, "Frage 5", [])
+    turns, _ = store.past_turns(chat.id, before_position=8)
+    assert [t.question for t in turns] == ["Frage 3", "Frage 4"]
+    assert [t.end_id for t in turns] == [ids[2][1], ids[3][1]]
+
+
+def test_past_turns_ignore_a_summary_at_or_after_the_question(store: ChatStore) -> None:
+    """An anchor not before the message being answered is ignored, so no turn is lost."""
+    chat = store.create_chat("user-a")
+    ids = _turns(store, chat.id, 3)
+    store.set_summary(chat.id, through=ids[2][1], content="Alles.", turns=3)
+    turns, _ = store.past_turns(chat.id, before_position=4)
+    assert [t.question for t in turns] == ["Frage 1", "Frage 2"]
+    turns, _ = store.past_turns(chat.id, before_position=5)
+    assert [t.question for t in turns] == ["Frage 1", "Frage 2", "Frage 3"]
+    turns, _ = store.past_turns(chat.id, before_position=6)
+    assert turns == []
+
+
+def test_expired_stays_chat_wide_after_a_summary(store: ChatStore, clock: Clock) -> None:
+    """A lost file of a turn the summary covers still sets the flag."""
+    chat = store.create_chat("user-a")
+    attachment = _attach(store, chat.id)
+    first = store.add_user_message("user-a", chat.id, "Frage 1", [attachment.id])
+    answer = store.start_assistant_message(chat.id)
+    store.finish_assistant_message(answer, "Antwort 1")
+    store.set_summary(chat.id, through=answer, content="Eine Tabelle.", turns=1)
+    assert first.id
+    ids = _turns(store, chat.id, 1)
+    clock.now = T0 + 8 * DAY
+    turns, expired = store.past_turns(chat.id, before_position=4)
+    assert [t.question for t in turns] == ["Frage 1"] and turns[0].end_id == ids[0][1]
+    assert expired is True
+
+
+def test_a_past_turn_names_its_question_files_tools_and_end(store: ChatStore, clock: Clock) -> None:
+    """A turn tells its own question, the files it attached and made, its tools and its last message."""
+    chat = store.create_chat("user-a")
+    attachment = _attach(store, chat.id)
+    question = store.add_user_message("user-a", chat.id, "Fasse zusammen", [attachment.id])
+    answer = store.start_assistant_message(chat.id)
+    _step(store, answer, 0)
+    store.add_step(
+        answer,
+        id=str(uuid4()),
+        position=1,
+        round=2,
+        call_id="call-1",
+        tool="run_python",
+        arguments="{}",
+        result="ok",
+        status="ok",
+    )
+    _step(store, answer, 2)
+    result = _result(store, answer)
+    store.finish_assistant_message(answer, "Fertig")
+    unanswered = store.add_user_message("user-a", chat.id, "Noch eine Frage", [])
+    clock.now = T0 + 8 * DAY
+    turns, _ = store.past_turns(chat.id, before_position=4)
+    first, second = turns
+    assert (first.question, first.end_id) == ("Fasse zusammen", answer)
+    assert [f.name for f in first.attached] == ["sales.xlsx"] and first.attached[0].path.startswith("/workspace/s/")
+    assert [f.name for f in first.made] == ["sums.xlsx"] and first.made[0].path.endswith(".xlsx")
+    assert result.name == "sums.xlsx"
+    assert first.tools == ("read_document", "run_python")
+    assert first.rounds == ()
+    assert (second.question, second.end_id, second.attached, second.made, second.tools) == (
+        "Noch eine Frage",
+        unanswered.id,
+        (),
+        (),
+        (),
+    )
+    assert question.id != unanswered.id
+
+
+def test_dropping_the_last_answer_keeps_the_summary(store: ChatStore) -> None:
+    """A regenerate drops the last answer; the summary, anchored earlier, stays."""
+    chat = store.create_chat("user-a")
+    ids = _turns(store, chat.id, 2)
+    store.set_summary(chat.id, through=ids[0][1], content="Erste Runde.", turns=1)
+    store.drop_message(ids[1][1])
+    summary = store.summary(chat.id)
+    assert summary is not None and summary.through == ids[0][1]
+
+
+def test_answered_turns_honour_the_summary(store: ChatStore) -> None:
+    """A continuation is replayed only the turns after the anchor, its own answer last."""
+    chat = store.create_chat("user-a")
+    ids = _turns(store, chat.id, 3)
+    store.set_summary(chat.id, through=ids[0][1], content="Erste Runde.", turns=1)
+    turns = store.answered_turns(chat.id, ids[2][1])
+    assert [t.question for t in turns] == ["Frage 2", "Frage 3"]
+
+
+def test_deleting_the_chat_deletes_its_summary(store: ChatStore, engine: Engine) -> None:
+    """The summary goes with its chat."""
+    chat = store.create_chat("user-a")
+    ids = _turns(store, chat.id, 1)
+    store.set_summary(chat.id, through=ids[0][1], content="Eine Runde.", turns=1)
+    store.delete_chat_rows(chat.id)
+    with Session(engine) as s:
+        assert s.scalar(select(func.count()).select_from(Summary)) == 0
+
+
+def test_chat_detail_serves_the_summary(store: ChatStore) -> None:
+    """The chat read carries the summary, or none."""
+    chat = store.create_chat("user-a")
+    ids = _turns(store, chat.id, 1)
+    assert store.chat_detail("user-a", chat.id).summary is None
+    store.set_summary(chat.id, through=ids[0][1], content="Eine Runde.", turns=1)
+    summary = store.chat_detail("user-a", chat.id).summary
+    assert summary is not None and (summary.through, summary.content, summary.turns) == (ids[0][1], "Eine Runde.", 1)

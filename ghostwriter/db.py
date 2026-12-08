@@ -17,7 +17,7 @@ from sqlalchemy.types import TypeDecorator
 from typing_extensions import override
 
 #: The schema this release writes.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def _to_2(conn: Connection) -> None:
@@ -60,8 +60,22 @@ def _to_3(conn: Connection) -> None:
         conn.exec_driver_sql(statement)
 
 
+def _to_4(conn: Connection) -> None:
+    """Give a chat its summary: one row, anchored at the last message it covers.
+
+    Args:
+        conn: The connection of the migration's transaction.
+    """
+    conn.exec_driver_sql(
+        "CREATE TABLE summaries (chat_id VARCHAR(36) NOT NULL, through_message_id VARCHAR(36) NOT NULL,"
+        " content TEXT NOT NULL, turns INTEGER NOT NULL, created_at DATETIME NOT NULL, PRIMARY KEY (chat_id),"
+        " FOREIGN KEY(chat_id) REFERENCES chats (id) ON DELETE CASCADE,"
+        " FOREIGN KEY(through_message_id) REFERENCES messages (id) ON DELETE CASCADE)"
+    )
+
+
 #: Version ``n`` to ``n + 1``, each run in a transaction of its own.
-MIGRATIONS: dict[int, Callable[[Connection], None]] = {1: _to_2, 2: _to_3}
+MIGRATIONS: dict[int, Callable[[Connection], None]] = {1: _to_2, 2: _to_3, 3: _to_4}
 
 _PRAGMAS: Final = ("busy_timeout=5000", "foreign_keys=ON", "secure_delete=ON", "journal_mode=WAL")
 

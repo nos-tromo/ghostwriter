@@ -161,6 +161,19 @@ class PastCall:
 
 
 @dataclass(frozen=True)
+class NamedFile:
+    """A file of a turn, by its name and its path in the chat's workbench folder.
+
+    Attributes:
+        name: The file's name.
+        path: Its path.
+    """
+
+    name: str
+    path: str
+
+
+@dataclass(frozen=True)
 class PastTurn:
     """An earlier question and its answer.
 
@@ -170,6 +183,11 @@ class PastTurn:
         answer: The answer's text.
         expired: Whether any of its files or tool contents have expired.
         images: The pictures its question attached that are still ready to be seen.
+        end_id: The id of the turn's last message: its answer, or its question when it has none.
+        question: The question's own text, without attachment lines.
+        attached: The files its question attached.
+        made: The files its answer made.
+        tools: The tools its steps called, in order of first use, expired steps included.
     """
 
     user: str
@@ -177,6 +195,11 @@ class PastTurn:
     answer: str
     expired: bool
     images: tuple[AttachedImage, ...] = ()
+    end_id: str = ""
+    question: str = ""
+    attached: tuple[NamedFile, ...] = ()
+    made: tuple[NamedFile, ...] = ()
+    tools: tuple[str, ...] = ()
 
 
 def estimate_tokens(value: str | Sequence[Mapping[str, Any]]) -> int:

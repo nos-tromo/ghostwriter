@@ -80,6 +80,7 @@ from tests.fakes import (
     FakeWorkbench,
     RecordingAudit,
     Round,
+    bare,
     call_chunk,
     contract_tools,
     finish_chunk,
@@ -1192,7 +1193,7 @@ def test_a_finished_turn_matches_what_the_loop_stored(loop_env: LoopEnv) -> None
     [stored, *_] = loop_env.store.past_turns(CHAT, before_position=10**6)
     current = loop_env.sent(2)[1:]
     assert [m["role"] for m in current] == ["user", "assistant", "tool"]
-    assert stored[-1] == finished_turn("Summe der Spalte B", (), current, "Summe: 42")
+    assert bare(stored[-1]) == finished_turn("Summe der Spalte B", (), current, "Summe: 42")
     assert len(stored[-1].rounds) == 1
 
 

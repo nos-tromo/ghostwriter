@@ -23,7 +23,8 @@ was read) are content made with the answer: the first write that holds one sets
 ``notices_expire_at``, the content deadline from the answer's start, and a later
 write of the same answer keeps it. Until then they are served, with the file's
 name read from its attachment, never stored; after it only the codes are, and
-the sweep strips the rest. A chat without marks never used workbench. The
+the sweep strips the rest. A chat's summary is built only from what the chat keeps for its life (its
+questions and answers), and goes with the chat (spec §5.4). A chat without marks never used workbench. The
 retention sweep (:mod:`ghostwriter.retention`) reads what is due by the same
 deadlines (:meth:`ChatStore.due_chats`, :meth:`ChatStore.due_contents`,
 :meth:`ChatStore.due_notices`).
@@ -42,13 +43,13 @@ from loguru import logger
 from sqlalchemy import CursorResult, Engine, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from ghostwriter.agent.context import PastCall, PastTurn, attachment_facts, user_content
+from ghostwriter.agent.context import NamedFile, PastCall, PastTurn, attachment_facts, user_content
 from ghostwriter.agent.images import AttachedImage, rendition_size
 from ghostwriter.agent.limits import CHARS_PER_TOKEN, PROMPT_TOKENS
 from ghostwriter.agent.notices import MEASURE_UNITS, NoticeEvent, SentFile
 from ghostwriter.agent.tools import parse_arguments, step_detail
 from ghostwriter.db import utcnow
-from ghostwriter.models import Attachment, Chat, FileMark, Message, Result, RetentionPeriod, ToolStep
+from ghostwriter.models import Attachment, Chat, FileMark, Message, Result, RetentionPeriod, Summary, ToolStep
 from ghostwriter.retention_rule import RetentionPeriodState, deadline_under, next_period_state
 from ghostwriter.schemas import (
     AttachmentKind,
@@ -66,6 +67,7 @@ from ghostwriter.schemas import (
     Role,
     StepOut,
     StepStatus,
+    SummaryOut,
     TablePreviewOut,
 )
 
@@ -845,6 +847,7 @@ class ChatStore:
             ).all()
             names = {a.workbench_file_id: a.name for a in attachments}
             return ChatDetail(
+                summary=self._summary_out(s, chat_id),
                 chat=_chat_out(chat),
                 messages=[
                     MessageOut(
@@ -1818,7 +1821,9 @@ class ChatStore:
 
         A question is followed by its answer, if it has one. A step whose content has
         expired is not replayed, and a round left without a step goes with it. A question
-        keeps the pictures it attached that are still ready to be seen.
+        keeps the pictures it attached that are still ready to be seen. The turns the chat's
+        summary covers (those that end at or before its anchor) are left out; an anchor at or after
+        ``before_position`` is ignored.
 
         Args:
             chat_id: The chat.
@@ -1826,7 +1831,8 @@ class ChatStore:
             seen: Whether the turn sees images, which a picture's line says.
 
         Returns:
-            The turns, oldest first, and whether any of their files or tool contents have expired.
+            The turns after the summary's anchor, oldest first, and whether any earlier turn's files or tool
+            contents have expired, the summarised ones too.
         """
         now = self._now()
         earlier = (Message.chat_id == chat_id, Message.position < before_position)
@@ -1845,30 +1851,75 @@ class ChatStore:
                 .order_by(ToolStep.round, ToolStep.position)
             ).all()
             results = s.execute(
-                select(Result.message_id, Result.created_at)
+                select(Result.message_id, Result.created_at, Result.name, Result.path)
                 .join(Message, Result.message_id == Message.id)
                 .where(*earlier)
+                .order_by(Result.message_id, Result.position)
             ).all()
-            gone_results = {message_id for message_id, made in results if made + self._file_period <= now}
-            turns: list[PastTurn] = []
-            question: tuple[str, bool, tuple[AttachedImage, ...]] | None = None
+            anchor = s.scalars(
+                select(Message.position)
+                .join(Summary, Summary.through_message_id == Message.id)
+                .where(Summary.chat_id == chat_id)
+            ).one_or_none()
+            if anchor is None or anchor >= before_position:
+                anchor = -1
+            gone_results = {row[0] for row in results if row[1] + self._file_period <= now}
+            turns: list[tuple[PastTurn, int]] = []
+            question: Message | None = None
+            sent: list[Attachment] = []
+            lost = False
+
+            def unanswered() -> None:
+                assert question is not None
+                turns.append(
+                    (
+                        PastTurn(
+                            self._prompt_text(question, sent, now, seen=seen),
+                            (),
+                            "",
+                            lost,
+                            self._images(sent, now),
+                            question.id,
+                            question.content,
+                            tuple(NamedFile(a.name, a.path) for a in sent),
+                        ),
+                        question.position,
+                    )
+                )
+
             for message in messages:
                 if message.role == "user":
                     if question is not None:
-                        turns.append(PastTurn(question[0], (), "", question[1], question[2]))
+                        unanswered()
+                    question = message
                     sent = [a for a in attachments if a.message_id == message.id]
                     lost = any(a.created_at + self._file_period <= now for a in sent)
-                    question = (self._prompt_text(message, sent, now, seen=seen), lost, self._images(sent, now))
                     continue
                 if question is None:
                     continue
-                rounds, lost = self._live_rounds([step for step in steps if step.message_id == message.id], now)
-                lost = lost or question[1] or message.id in gone_results
-                turns.append(PastTurn(question[0], rounds, message.content, lost, question[2]))
+                own = [step for step in steps if step.message_id == message.id]
+                rounds, expired = self._live_rounds(own, now)
+                turns.append(
+                    (
+                        PastTurn(
+                            self._prompt_text(question, sent, now, seen=seen),
+                            rounds,
+                            message.content,
+                            expired or lost or message.id in gone_results,
+                            self._images(sent, now),
+                            message.id,
+                            question.content,
+                            tuple(NamedFile(a.name, a.path) for a in sent),
+                            tuple(NamedFile(row[2], row[3]) for row in results if row[0] == message.id),
+                            tuple(dict.fromkeys(step.tool for step in own)),
+                        ),
+                        message.position,
+                    )
+                )
                 question = None
             if question is not None:
-                turns.append(PastTurn(question[0], (), "", question[1], question[2]))
-            return turns, any(turn.expired for turn in turns)
+                unanswered()
+            return [turn for turn, end in turns if end > anchor], any(turn.expired for turn, _ in turns)
 
     def answered_turns(self, chat_id: str, answer_id: str, *, seen: bool = False) -> list[PastTurn]:
         """Return the turns of a chat through one of its answers, for that answer's continuation.
@@ -1908,6 +1959,65 @@ class ChatStore:
             raise LookupError("the chat has no such answer to a question")
         turns, _ = self.past_turns(chat_id, before_position=position + 1, seen=seen)
         return turns
+
+    @staticmethod
+    def _summary_out(s: Session, chat_id: str) -> SummaryOut | None:
+        """Read a chat's summary inside an open transaction.
+
+        Args:
+            s: The session.
+            chat_id: The chat.
+
+        Returns:
+            The summary, or ``None`` when the chat has none.
+        """
+        row = s.get(Summary, chat_id)
+        if row is None:
+            return None
+        return SummaryOut(
+            through=row.through_message_id, content=row.content, turns=row.turns, created_at=row.created_at
+        )
+
+    def summary(self, chat_id: str) -> SummaryOut | None:
+        """Return a chat's rolling summary.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            The summary, or ``None`` when the chat has none.
+        """
+        with self._transaction() as s:
+            return self._summary_out(s, chat_id)
+
+    def set_summary(self, chat_id: str, *, through: str, content: str, turns: int) -> SummaryOut:
+        """Write a chat's one summary, replacing the one it had.
+
+        Args:
+            chat_id: The chat.
+            through: The last message the summary covers.
+            content: The summary's text.
+            turns: How many turns it covers.
+
+        Returns:
+            The summary as stored, made now.
+
+        Raises:
+            LookupError: If ``through`` is no message of the chat.
+        """
+        now = self._now()
+        with self._transaction(immediate=True) as s:
+            found = s.scalars(select(Message.id).where(Message.id == through, Message.chat_id == chat_id)).first()
+            if found is None:
+                raise LookupError("the chat has no such message to end a summary at")
+            row = s.get(Summary, chat_id)
+            if row is None:
+                s.add(
+                    Summary(chat_id=chat_id, through_message_id=through, content=content, turns=turns, created_at=now)
+                )
+            else:
+                row.through_message_id, row.content, row.turns, row.created_at = through, content, turns, now
+            return SummaryOut(through=through, content=content, turns=turns, created_at=now)
 
     def answer_notices(self, message_id: str) -> list[dict[str, Any]]:
         """Return an answer's notices as they are stored.

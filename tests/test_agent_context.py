@@ -88,7 +88,7 @@ from ghostwriter.schemas import AttachmentOut
 from ghostwriter.store import ChatStore, UserTurn
 from ghostwriter.upload import ATTACHMENT_TYPES, OFFICE_SUFFIXES
 from ghostwriter.workbench import McpTool, OutputFile, TablePreview, ToolFailure, ToolImage, ToolResult
-from tests.fakes import TINY_JPEG, TINY_PNG, stock_manifest
+from tests.fakes import TINY_JPEG, TINY_PNG, bare, stock_manifest
 
 T0 = datetime(2026, 11, 16, tzinfo=UTC)
 DAY = timedelta(days=1)
@@ -987,10 +987,13 @@ def test_expired_steps_are_not_replayed_and_the_prompt_says_so(store: ChatStore,
     store.add_user_message("user-a", chat.id, "Und im Vorjahr?", [])
     live, expired = store.past_turns(chat.id, before_position=2)
     call = PastCall("call_a", "read_document", arguments, "Umsatz 42")
-    assert (live, expired) == ([PastTurn("Was steht in sales.xlsx?", ((call,),), "Umsatz: 42", False)], False)
+    assert ([bare(t) for t in live], expired) == (
+        [PastTurn("Was steht in sales.xlsx?", ((call,),), "Umsatz: 42", False)],
+        False,
+    )
     clock.now = T0 + 7 * DAY
     turns, expired = store.past_turns(chat.id, before_position=2)
-    assert (turns, expired) == ([PastTurn("Was steht in sales.xlsx?", (), "Umsatz: 42", True)], True)
+    assert ([bare(t) for t in turns], expired) == ([PastTurn("Was steht in sales.xlsx?", (), "Umsatz: 42", True)], True)
     assert system_prompt(today=date(2026, 11, 23), folder=FOLDER, file_days=7, expired=True).endswith(EXPIRED)
 
 
@@ -1007,10 +1010,12 @@ def test_the_store_names_attachments_in_the_users_messages(store: ChatStore, clo
     sales = SentFile("1" * 32, f"{FOLDER}/sales.xlsx", "sales.xlsx", "document", "ready", None, None)
     assert store.user_turn(chat.id, first.id) == UserTurn(named, (), 0, (sales,))
     assert store.user_turn(chat.id, second.id) == UserTurn("Und Spalte C?", (), 2)
-    assert store.past_turns(chat.id, before_position=2) == ([PastTurn(named, (), "42", False)], False)
+    turns, expired = store.past_turns(chat.id, before_position=2)
+    assert ([bare(t) for t in turns], expired) == ([PastTurn(named, (), "42", False)], False)
     clock.now = T0 + 7 * DAY
     gone = "Summe der Spalte B\n[Attached: sales.xlsx; expired]"
-    assert store.past_turns(chat.id, before_position=2) == ([PastTurn(gone, (), "42", True)], True)
+    turns, expired = store.past_turns(chat.id, before_position=2)
+    assert ([bare(t) for t in turns], expired) == ([PastTurn(gone, (), "42", True)], True)
 
 
 def test_the_long_line_rides_the_attachment_line(engine: Engine, clock: Clock) -> None:
@@ -1129,7 +1134,7 @@ def test_a_finished_turn_is_what_the_store_replays(store: ChatStore) -> None:
         current.extend({"role": "tool", "tool_call_id": c[1], "content": c[4]} for c in mine)
     store.finish_assistant_message(answer, "Summe: 42")
     [stored, *_] = store.past_turns(chat.id, before_position=10**6)
-    assert stored[-1] == finished_turn(question.text, question.images, current, "Summe: 42")
+    assert bare(stored[-1]) == finished_turn(question.text, question.images, current, "Summe: 42")
     assert [len(calls) for calls in stored[-1].rounds] == [2, 1] and not stored[-1].expired
 
 
@@ -2169,7 +2174,7 @@ def test_the_store_lists_ready_images_of_a_turn(store: ChatStore, clock: Clock) 
     store.finish_assistant_message(store.start_assistant_message(chat.id), "Einen Hafen.")
     store.add_user_message("user-a", chat.id, "Und weiter?", [])
     [turn], expired = store.past_turns(chat.id, before_position=2, seen=True)
-    assert (turn, expired) == (PastTurn(seen.text, (), "Einen Hafen.", True, (photo,)), True)
+    assert (bare(turn), expired) == (PastTurn(seen.text, (), "Einen Hafen.", True, (photo,)), True)
     clock.now = T0 + 8 * DAY
     [gone], _ = store.past_turns(chat.id, before_position=2, seen=True)
     assert gone.images == () and "[Attached: harbour-photo.jpg; expired]" in gone.user

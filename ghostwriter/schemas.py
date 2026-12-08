@@ -205,6 +205,22 @@ class MessageOut(BaseModel):
     context_estimate: int | None = None
 
 
+class SummaryOut(BaseModel):
+    """A chat's rolling summary.
+
+    Attributes:
+        through: The id of the last message it covers.
+        content: Its text.
+        turns: How many turns it covers.
+        created_at: When it was written.
+    """
+
+    through: str
+    content: str
+    turns: int
+    created_at: datetime
+
+
 class ChatDetail(BaseModel):
     """A chat as its owner opens it.
 
@@ -214,9 +230,11 @@ class ChatDetail(BaseModel):
         pending_attachments: Files attached and not yet sent with a message.
         answering: Whether a turn holds the chat, read at the time of the read and never stored: once it is
             ``False``, the answer it wrote is stored.
+        summary: The chat's rolling summary, if it has one.
     """
 
     chat: ChatOut
     messages: list[MessageOut]
     pending_attachments: list[AttachmentOut]
     answering: bool = False
+    summary: SummaryOut | None = None

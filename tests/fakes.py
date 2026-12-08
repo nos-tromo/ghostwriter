@@ -29,6 +29,7 @@ from openai.types.chat import ChatCompletionChunk
 from starlette.datastructures import Headers, UploadFile
 from starlette.formparsers import MultiPartParser
 
+from ghostwriter.agent.context import PastTurn
 from ghostwriter.agent.stream import RoundDone
 from ghostwriter.utils.audit_event import AuditWriteError
 from ghostwriter.workbench import (
@@ -1515,3 +1516,15 @@ class FakeNextext:
             return httpx.Response(404, json=NOT_FOUND)
         self.deleted.append(job_id)
         return httpx.Response(204)
+
+
+def bare(turn: PastTurn) -> PastTurn:
+    """Return a past turn without the facts only the summary reads: its ids, files and tools.
+
+    Args:
+        turn: The turn as the store read it.
+
+    Returns:
+        The turn as ``finished_turn`` or a literal builds it.
+    """
+    return dataclasses.replace(turn, end_id="", question="", attached=(), made=(), tools=())

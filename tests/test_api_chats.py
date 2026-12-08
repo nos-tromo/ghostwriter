@@ -122,7 +122,13 @@ def test_new_rename_and_list(client: TestClient) -> None:
     assert renamed.status_code == 200 and renamed.json()["title"] == "Q3 Zahlen"
     assert _ids(client) == [first["id"], second]
     detail = client.get(f"/api/chats/{first['id']}", headers=as_user())
-    assert detail.json() == {"chat": renamed.json(), "messages": [], "pending_attachments": [], "answering": False}
+    assert detail.json() == {
+        "chat": renamed.json(),
+        "messages": [],
+        "pending_attachments": [],
+        "answering": False,
+        "summary": None,
+    }
 
 
 @pytest.mark.parametrize("title", ["", "   ", "x" * 201])

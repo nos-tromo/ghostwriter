@@ -11,7 +11,7 @@ from ghostwriter import db
 from ghostwriter.db import SCHEMA_VERSION, UtcDateTime, init_db, make_engine, utcnow
 from ghostwriter.models import Base
 
-TABLES = {"chats", "messages", "tool_steps", "attachments", "results", "retention_periods", "file_marks"}
+TABLES = {"chats", "messages", "tool_steps", "attachments", "results", "retention_periods", "file_marks", "summaries"}
 
 
 def _pragma(engine: Engine, name: str) -> object:
@@ -178,7 +178,7 @@ def test_a_version_2_file_gets_notices_and_measures(tmp_path: Path) -> None:
     """A file 0.6 wrote reaches version 3 with every new column empty, and checks what comes after."""
     engine = _version_2_file(tmp_path / "a.sqlite3")
     init_db(engine)
-    assert _pragma(engine, "user_version") == SCHEMA_VERSION == 3
+    assert _pragma(engine, "user_version") == SCHEMA_VERSION
     with engine.connect() as conn:
         messages = conn.exec_driver_sql(
             "SELECT role, notices, context_estimate, notices_expire_at FROM messages ORDER BY position"
@@ -191,6 +191,30 @@ def test_a_version_2_file_gets_notices_and_measures(tmp_path: Path) -> None:
     assert "ix_messages_notices_expire_at" in {index["name"] for index in inspect(engine).get_indexes("messages")}
     init_db(engine)
     assert _pragma(engine, "user_version") == SCHEMA_VERSION
+
+
+def test_a_version_3_file_gets_summaries(tmp_path: Path) -> None:
+    """A file 0.7 wrote reaches version 4 with a summaries table that goes with its chat."""
+    engine = make_engine(str(tmp_path / "a.sqlite3"))
+    init_db(engine)
+    with engine.begin() as conn:  # version 3 held every table but this one
+        conn.exec_driver_sql("DROP TABLE summaries")
+        conn.exec_driver_sql(_ADD_CHAT)
+        conn.exec_driver_sql(_ADD_MESSAGE.format(n=0, role="user"))
+        conn.exec_driver_sql(_ADD_MESSAGE.format(n=1, role="assistant"))
+        conn.exec_driver_sql("PRAGMA user_version = 3")
+    init_db(engine)
+    assert _pragma(engine, "user_version") == SCHEMA_VERSION == 4
+    assert "summaries" in inspect(engine).get_table_names()
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO summaries (chat_id, through_message_id, content, turns, created_at)"
+            " VALUES ('chat-1', 'msg-1', 'Ein Gespraech ueber Becken.', 1, '2026-11-16 00:00:00.000000')"
+        )
+    with engine.begin() as conn:
+        conn.exec_driver_sql("DELETE FROM chats WHERE id = 'chat-1'")
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql("SELECT COUNT(*) FROM summaries").scalar() == 0
 
 
 def _columns(engine: Engine, table: str) -> set[tuple[str, str, bool]]:
