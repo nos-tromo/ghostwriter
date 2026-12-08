@@ -17,6 +17,7 @@ const CONFIG: AppConfig = {
   image_types: [],
   media_types: [],
   media: false,
+  summary: false,
   max_images: 8,
   vision: false,
   max_attachment_bytes: 50 * 1024 * 1024,

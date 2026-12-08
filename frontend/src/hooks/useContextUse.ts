@@ -8,6 +8,11 @@ function wasTrimmed(notices: readonly { code: string }[] | null | undefined): bo
   return notices?.some((notice) => notice.code === 'context_trimmed') ?? false
 }
 
+/** Whether an answer was written with earlier turns' tool results left out of the prompt. */
+function wasThinned(notices: readonly { code: string }[] | null | undefined): boolean {
+  return notices?.some((notice) => notice.code === 'context_thinned') ?? false
+}
+
 /**
  * How full the chat's context is, and whether the model no longer gets all of it.
  *
@@ -25,14 +30,16 @@ function wasTrimmed(notices: readonly { code: string }[] | null | undefined): bo
  * @param stream - The chat's stream.
  * @param config - The deployment's budgets.
  * @param reasoning - Whether the next message thinks first.
- * @returns The ratio (not rounded, capped at 1; null for none) and whether the context was trimmed.
+ * `thinned` is read the same way from `context_thinned`.
+ *
+ * @returns The ratio (not rounded, capped at 1; null for none) and whether the context was trimmed or thinned.
  */
 export function useContextUse(
   chatId: string,
   stream: ChatStream,
   config: AppConfig,
   reasoning: boolean,
-): { ratio: number | null; trimmed: boolean } {
+): { ratio: number | null; trimmed: boolean; thinned: boolean } {
   const { data: chat } = useChat(chatId)
   const writing = stream.streaming ? stream.stored?.answerId : undefined
   const answers: MessageOut[] = (chat?.messages ?? []).filter(
@@ -41,5 +48,6 @@ export function useContextUse(
   const latest = answers.at(-1)
   const ratio = contextRatio(latest?.context_estimate ?? null, config, reasoning)
   const trimmed = stream.streaming && stream.draft ? wasTrimmed(stream.draft.notices) : wasTrimmed(latest?.notices)
-  return { ratio, trimmed }
+  const thinned = stream.streaming && stream.draft ? wasThinned(stream.draft.notices) : wasThinned(latest?.notices)
+  return { ratio, trimmed, thinned }
 }

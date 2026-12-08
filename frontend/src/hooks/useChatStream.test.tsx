@@ -543,6 +543,47 @@ describe('a notice frame', () => {
   })
 })
 
+describe('a status frame', () => {
+  async function start() {
+    const served = serveChat(detail([]), detail([QUESTION, ANSWER]), 'messages')
+    renderWithClient(<StreamedConversation chatId="c1" config={CONFIG} reasoning={false} composer={controls} />)
+    const user = userEvent.setup()
+    await screen.findByText('Ask anything, or attach a document.')
+    await user.click(screen.getByRole('button', { name: 'Ask' }))
+    return served
+  }
+
+  it('reads summarising in the draft until the answering status', async () => {
+    const { sse } = await start()
+    sse.push('status', { state: 'summarising' })
+    expect(await screen.findByText('Summarising earlier messages…', { selector: 'span' })).toBeInTheDocument()
+    expect(screen.queryByText('Working on an answer…', { selector: 'span' })).not.toBeInTheDocument()
+    sse.push('status', { state: 'answering' })
+    expect(await screen.findByText('Working on an answer…', { selector: 'span' })).toBeInTheDocument()
+    expect(screen.queryByText('Summarising earlier messages…', { selector: 'span' })).not.toBeInTheDocument()
+  })
+
+  it('ignores a status it does not know', async () => {
+    const { sse } = await start()
+    sse.push('status', { state: 'summarising' })
+    await screen.findByText('Summarising earlier messages…', { selector: 'span' })
+    sse.push('status', { state: 'something_new' })
+    sse.push('status', null)
+    sse.push('token', { text: 'Fertig' })
+    await screen.findByText('Fertig')
+    expect(screen.queryByText('Summarising earlier messages…', { selector: 'span' })).not.toBeInTheDocument()
+  })
+
+  it('keeps context_thinned off the lines under the answer', async () => {
+    const { sse } = await start()
+    sse.push('notice', { code: 'context_thinned' })
+    sse.push('token', { text: 'Verdünnt' })
+    await screen.findByText('Verdünnt')
+    expect(document.querySelector('[data-notice]')).toBeNull()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+})
+
 describe('answers in chats the user has left', () => {
   it('shows each message once on return, as the server lists the chat while its answer runs', async () => {
     const sse = sseStream()

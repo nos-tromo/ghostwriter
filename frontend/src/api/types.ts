@@ -105,6 +105,8 @@ export interface ChatDetail {
   pending_attachments: AttachmentOut[]
   /** Whether an answer is still being written in the chat; once false, it is stored. */
   answering: boolean
+  /** The summary of the chat's oldest turns, or null while it has none. */
+  summary: SummaryOut | null
 }
 
 /** What the SPA needs to know of this deployment (`ConfigOut`). */
@@ -122,6 +124,8 @@ export interface AppConfig {
   media_types: string[]
   /** Whether video and audio can be attached: Nextext is reachable and workbench is new enough. */
   media: boolean
+  /** Whether earlier turns are summarised once the chat outgrows the prompt. */
+  summary: boolean
   /** The most pictures one message may carry. */
   max_images: number
   /** Whether the model can see pictures. */
@@ -198,7 +202,8 @@ export interface ErrorFrame {
  *  limit), `document_partial` (a document was read in part), `document_unread`
  *  (an attachment was not opened), `images_dropped` (the model took no pictures
  *  and answered without them), `context_trimmed` (earlier turns were left out
- *  of the prompt) and `tools_unavailable` (workbench could not be reached, so
+ *  of the prompt), `context_thinned` (the tool results of earlier turns were
+ *  left out) and `tools_unavailable` (workbench could not be reached, so
  *  the turn ran with no tool; its code alone). A code this app does not know is
  *  ignored. */
 export type NoticeCode =
@@ -207,6 +212,7 @@ export type NoticeCode =
   | 'document_unread'
   | 'images_dropped'
   | 'context_trimmed'
+  | 'context_thinned'
   | 'tools_unavailable'
 
 /** One notice, as stored with an answer and as its live frame carries it. The
@@ -222,3 +228,16 @@ export interface NoticeOut {
 }
 
 export type NoticeFrame = NoticeOut
+
+/** The `status` frame: the backend is summarising the oldest turns, then answers. */
+export interface StatusFrame {
+  state: 'summarising' | 'answering'
+}
+
+/** The rolling summary of a chat's oldest turns, as the chat's read serves it. */
+export interface SummaryOut {
+  through: string
+  content: string
+  turns: number
+  created_at: string
+}

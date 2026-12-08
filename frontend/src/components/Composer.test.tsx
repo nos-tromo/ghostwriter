@@ -1489,6 +1489,10 @@ describe('the context ring and note', () => {
   const TRIMMED = 'Earlier parts of this chat are no longer sent to the model.'
   const CHAT_URL = 'GET /ghostwriter/api/chats/c1'
   const REASONING_OFF = 'Reasoning: Off — faster, plain answer'
+  const SUMMARY_OFF: AppConfig = { ...CONFIG, summary: false }
+  const NEARLY_SUMMARY =
+    'This chat is nearly as long as the model can read at once. Earlier parts will soon be summarised.'
+  const THINNED = 'Tool results of earlier messages are no longer sent to the model; their answers are.'
 
   /** The assistant's answer with the estimate it stored, `null` for one without. */
   const answer = (id: string, estimate: number | null, fields: Partial<MessageOut> = {}): MessageOut =>
@@ -1543,9 +1547,9 @@ describe('the context ring and note', () => {
     expect(screen.queryByText(NEARLY)).not.toBeInTheDocument()
   })
 
-  it('shows the nearly-full note from 80 % with New chat', async () => {
+  it('shows the nearly-full note from 80 % with New chat, with summaries off', async () => {
     const onNewChat = vi.fn()
-    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 27_200)]) }, CONFIG, onNewChat)
+    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 27_200)]) }, SUMMARY_OFF, onNewChat)
     const user = userEvent.setup()
     const note = await screen.findByText(NEARLY)
     expect(screen.getByRole('meter', { name: 'about 80 % of the context used' })).toHaveAttribute('data-level', 'warn')
@@ -1557,9 +1561,36 @@ describe('the context ring and note', () => {
     expect(onNewChat).toHaveBeenCalledTimes(1)
   })
 
+  it('with summaries on, nearly full says it will summarise and offers no New chat', async () => {
+    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 27_200)]) })
+    expect(await screen.findByText(NEARLY_SUMMARY)).toBeInTheDocument()
+    expect(screen.queryByText(NEARLY)).not.toBeInTheDocument()
+    expect(within(composer()).queryByRole('button', { name: 'New chat' })).not.toBeInTheDocument()
+  })
+
+  it('with summaries off, nearly full keeps New chat', async () => {
+    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 27_200)]) }, SUMMARY_OFF)
+    expect(await screen.findByText(NEARLY)).toBeInTheDocument()
+    expect(within(composer()).getByRole('button', { name: 'New chat' })).toBeInTheDocument()
+  })
+
+  it('shows the thinned note without New chat', async () => {
+    openChat({
+      [CHAT_URL]: detail([question('q1'), answer('a1', 1_000, { notices: [{ code: 'context_thinned' }] })]),
+    })
+    expect(await screen.findByText(THINNED)).toBeInTheDocument()
+    expect(within(composer()).queryByRole('button', { name: 'New chat' })).not.toBeInTheDocument()
+  })
+
+  it('keeps New chat for a trimmed chat with summaries on', async () => {
+    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 1_000, { notices: trimmed })]) })
+    expect(await screen.findByText(TRIMMED)).toBeInTheDocument()
+    expect(within(composer()).getByRole('button', { name: 'New chat' })).toBeInTheDocument()
+  })
+
   it('decides the note on the unrounded ratio, as the ring does', async () => {
     // 27_166 of 34_000 is 0.799: the ring reads 80 and is below the warning level.
-    const { client } = openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 27_166)]) })
+    const { client } = openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 27_166)]) }, SUMMARY_OFF)
     const ring = await screen.findByRole('meter', { name: 'about 80 % of the context used' })
     expect(ring).toHaveAttribute('aria-valuenow', '80')
     expect(ring).toHaveAttribute('data-level', 'normal')
@@ -1573,7 +1604,7 @@ describe('the context ring and note', () => {
   })
 
   it('has the note follow the reasoning switch, and stops at a full ring', async () => {
-    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 22_000)]) })
+    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 22_000)]) }, SUMMARY_OFF)
     const user = userEvent.setup()
     await screen.findByRole('meter', { name: 'about 65 % of the context used' })
     expect(screen.queryByText(NEARLY)).not.toBeInTheDocument()
@@ -1584,7 +1615,7 @@ describe('the context ring and note', () => {
   })
 
   it('caps an estimate over the budget at a full ring', async () => {
-    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 40_000)]) })
+    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 40_000)]) }, SUMMARY_OFF)
     expect(await screen.findByRole('meter', { name: 'about 100 % of the context used' })).toBeInTheDocument()
     expect(screen.getByText(NEARLY)).toBeInTheDocument()
   })
@@ -1592,7 +1623,7 @@ describe('the context ring and note', () => {
   it('shows the trimmed note for the latest answer only', async () => {
     const { client } = openChat({
       [CHAT_URL]: detail([question('q1'), answer('a1', 1_000, { notices: trimmed }), question('q2'), answer('a2', 1_000)]),
-    })
+    }, SUMMARY_OFF)
     await screen.findByRole('meter')
     expect(screen.queryByText(TRIMMED)).not.toBeInTheDocument()
 
@@ -1663,7 +1694,7 @@ describe('the context ring and note', () => {
     const { calls } = openChat({
       [CHAT_URL]: detail([question('q1'), cut]),
       [`POST ${CONTINUE}`]: () => sse.response(),
-    })
+    }, SUMMARY_OFF)
     const user = userEvent.setup()
     await screen.findByText(NEARLY)
     expect(screen.getByRole('meter', { name: 'about 80 % of the context used' })).toBeInTheDocument()

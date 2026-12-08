@@ -98,7 +98,7 @@ export function Composer({
   onNewChat: () => void
 }) {
   const t = useT()
-  const { ratio, trimmed } = useContextUse(chatId, stream, config, reasoning)
+  const { ratio, trimmed, thinned } = useContextUse(chatId, stream, config, reasoning)
   const [text, setText] = useState('')
   const textRef = useRef<HTMLTextAreaElement>(null)
   const pickerRef = useRef<HTMLInputElement>(null)
@@ -233,7 +233,13 @@ export function Composer({
             {t(clipProcessing ? 'composer.transcribing_hint' : 'composer.processing_hint')}
           </p>
         )}
-        <ContextNote nearlyFull={nearlyFull(ratio)} trimmed={trimmed} onNewChat={onNewChat} />
+        <ContextNote
+          nearlyFull={nearlyFull(ratio)}
+          trimmed={trimmed}
+          thinned={thinned}
+          summary={config.summary}
+          onNewChat={onNewChat}
+        />
         <ChatComposer
           ref={textRef}
           value={text}

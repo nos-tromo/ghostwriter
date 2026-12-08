@@ -28,6 +28,7 @@ export const en = {
   'chat.empty': 'Ask anything, or attach a document.',
   'chat.empty_text_only': 'Ask anything.',
   'chat.loading_messages': 'Loading the chat…',
+  'chat.summarising': 'Summarising earlier messages…',
   'chat.answer_pending': 'Working on an answer…',
   'chat.thinking': 'thinking…',
   'chat.regenerate': 'Regenerate',
@@ -75,7 +76,14 @@ export const en = {
   'context.meter': 'about {n} % of the context used',
   'context.nearly_full':
     'This chat is nearly as long as the model can read at once. For a new topic, start a new chat.',
+  'context.nearly_full_summary':
+    'This chat is nearly as long as the model can read at once. Earlier parts will soon be summarised.',
+  'context.thinned': 'Tool results of earlier messages are no longer sent to the model; their answers are.',
   'context.trimmed': 'Earlier parts of this chat are no longer sent to the model.',
+
+  // the divider where earlier messages were summarised
+  'summary.divider': 'Earlier messages summarised · {date}',
+  'summary.explain': 'The model reads the messages above only as this summary.',
 
   // a picture at full size
   'lightbox.close': 'Close',

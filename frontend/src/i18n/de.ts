@@ -30,6 +30,7 @@ export const de: Strings = {
   'chat.empty': 'Fragen Sie, was Sie möchten, oder hängen Sie ein Dokument an.',
   'chat.empty_text_only': 'Fragen Sie, was Sie möchten.',
   'chat.loading_messages': 'Chat wird geladen…',
+  'chat.summarising': 'Ältere Nachrichten werden zusammengefasst…',
   'chat.answer_pending': 'Antwort wird erstellt…',
   'chat.thinking': 'denkt nach…',
   'chat.regenerate': 'Neu erzeugen',
@@ -78,7 +79,15 @@ export const de: Strings = {
   'context.meter': 'ca. {n} % des Kontexts belegt',
   'context.nearly_full':
     'Dieser Chat ist fast so lang, wie das Modell auf einmal lesen kann. Für ein neues Thema beginnen Sie besser einen neuen Chat.',
+  'context.nearly_full_summary':
+    'Dieser Chat ist fast so lang, wie das Modell auf einmal lesen kann. Ältere Teile werden bald zusammengefasst.',
+  'context.thinned':
+    'Werkzeugergebnisse älterer Nachrichten werden nicht mehr an das Modell geschickt, ihre Antworten schon.',
   'context.trimmed': 'Ältere Teile dieses Chats werden nicht mehr an das Modell geschickt.',
+
+  // the divider where earlier messages were summarised
+  'summary.divider': 'Ältere Nachrichten zusammengefasst · {date}',
+  'summary.explain': 'Die Nachrichten darüber liest das Modell nur noch als diese Zusammenfassung.',
 
   // a picture at full size
   'lightbox.close': 'Schließen',
