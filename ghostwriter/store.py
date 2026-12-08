@@ -8,7 +8,7 @@ from which the chat's workbench folder may hold a file, also once the row that
 named it is gone. Content made at ``t`` (a step's arguments and result, a
 result's preview) expires with the earliest file that can still exist then, the
 earliest mark after ``t`` minus the file period, or a file period after ``t``:
-nothing derived from a file outlives it (spec §5.6). An attachment or a result
+nothing derived from a file outlives it. An attachment or a result
 itself lives as long as its own file, and so does its manifest (the counts and
 sizes workbench reported of it, kept in ``render``) and its measure (its length,
 kept in ``measure``): derived from the file, they are not served, and are emptied,
@@ -23,8 +23,11 @@ was read) are content made with the answer: the first write that holds one sets
 ``notices_expire_at``, the content deadline from the answer's start, and a later
 write of the same answer keeps it. Until then they are served, with the file's
 name read from its attachment, never stored; after it only the codes are, and
-the sweep strips the rest. A chat's summary is built only from what the chat keeps for its life (its
-questions and answers), and goes with the chat (spec §5.4). A chat without marks never used workbench. The
+the sweep strips the rest. A chat's summary (:meth:`ChatStore.summary`, :meth:`ChatStore.set_summary`) is built
+only from what the chat keeps for its life: its questions and answers, its files' names and paths, and the names of
+the tools its answers called; never from a tool's arguments or results, a preview, a manifest or a measure, which
+expire. It has no deadline of its own and goes with the chat. It is anchored at the last message it covers, and
+:meth:`ChatStore.past_turns` reads only the turns after that anchor. A chat without marks never used workbench. The
 retention sweep (:mod:`ghostwriter.retention`) reads what is due by the same
 deadlines (:meth:`ChatStore.due_chats`, :meth:`ChatStore.due_contents`,
 :meth:`ChatStore.due_notices`).

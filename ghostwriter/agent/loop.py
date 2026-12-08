@@ -332,7 +332,11 @@ class TurnOutcome:
 
 
 class TurnAudit(Protocol):
-    """Where a turn records what it discloses and each model round."""
+    """Where a turn records what it discloses, each model round and each summary pass.
+
+    A pass is recorded (:meth:`summarised`) once its call ended and before anything of it is stored, so a summary
+    whose record cannot be written is never kept.
+    """
 
     def disclosed(self, *, tool: str, round: int, call_id: str, attempt: int) -> None:
         """Record a call about to be sent to workbench.
@@ -565,7 +569,8 @@ class _Request:
             current: The current turn's messages.
             sight: The turn's images: the offer, and what an image costs.
             tooled: Whether the round may offer tools.
-            report: Filled with the earlier turns there were and those replayed; ``None`` for none.
+            report: Filled with the earlier turns there were, those replayed and those of them thinned (sent without
+                their tool rounds); ``None`` for none.
 
         Returns:
             The messages (:func:`~ghostwriter.agent.context.fit`), the summary in the system message and their refs
@@ -781,15 +786,17 @@ class AgentLoop:
 
         Args:
             turn: The message.
-            audit: Where disclosures and model rounds are recorded.
+            audit: Where disclosures, model rounds and summary passes are recorded.
             outcome: Filled with the estimate, and whether the answer was stored, when the run ends; ``None`` keeps
                 them for the store alone.
 
         Yields:
-            TurnEvent: Text, steps, cards and notices as they come, each notice also kept in the answer's
-            progress; ``answer_cut`` after the last round's text when it ended at its cap; then
-            ``document_partial`` and ``document_unread``; an :class:`ErrorEvent` last when the answer ended early.
-            A continuation yields its text, then ``answer_cut`` unless its round ended cleanly below the cap.
+            TurnEvent: Around a compaction, before anything else, :class:`StatusEvent` ``summarising`` and then
+            ``answering``, however its passes ended. Then text, steps, cards and notices as they come, each notice
+            also kept in the answer's progress; ``answer_cut`` after the last round's text when it ended at its cap;
+            then ``document_partial`` and ``document_unread``; an :class:`ErrorEvent` last when the answer ended
+            early. A continuation never compacts: it yields its text, then ``answer_cut`` unless its round ended
+            cleanly below the cap.
 
         Raises:
             AuditWriteError: When a record could not be written; raised after the answer is stored.
