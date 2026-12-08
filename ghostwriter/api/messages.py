@@ -58,6 +58,7 @@ from ghostwriter.agent.loop import (
     AgentLoop,
     ErrorEvent,
     ResultEvent,
+    StatusEvent,
     StepEvent,
     TokenEvent,
     Turn,
@@ -286,6 +287,8 @@ def _frame(event: TurnEvent) -> str:
         return sse_frame("result", event.result.model_dump(mode="json"))
     if isinstance(event, NoticeEvent):
         return sse_frame("notice", event.frame())
+    if isinstance(event, StatusEvent):
+        return sse_frame("status", {"state": event.state})
     if isinstance(event, ErrorEvent):
         return sse_frame("error", {"code": event.code, "message": event.message})
     raise TypeError(f"not a turn event: {type(event).__name__}")

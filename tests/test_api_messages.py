@@ -1615,3 +1615,30 @@ def test_no_data_url_reaches_the_log_the_store_or_the_audit(
     stored = (db.read_bytes() + wal.read_bytes()).decode("latin-1")
     for where in ("\n".join(lines), audit_stream.getvalue(), stored):
         assert "data:image" not in where and encoded not in where
+
+
+def test_a_summarised_message_streams_its_status_and_records_its_summary(
+    tmp_path: Path, audit_stream: CapturedAuditStream, door: FakeDoor, fake_openai: FakeOpenAI
+) -> None:
+    """A chat that would lose turns streams ``summarising`` then ``answering``, and records the pass as a child."""
+    summary = "## Wuensche\nAntworten auf Deutsch.\n\n## Protokoll\nLager 7 hat 40 Paletten."
+    with TestClient(_app(tmp_path, audit_stream, door, fake_openai, summary=True)) as client:
+        cid = _new(client)
+        store = _state(client).store
+        for n in range(10):
+            store.add_user_message("user-a", cid, f"{n}: " + "Groesse " * 700, [])
+            answer = store.start_assistant_message(cid)
+            store.finish_assistant_message(answer, "Uebersicht " * 400)
+        fake_openai.script = [[text_chunk(summary), usage_chunk(30_000, 40, "served-model")], ANSWER]
+        response = _send(client, cid)
+        frames = _all_frames(response)
+        assert [f.event for f in frames if f.event != "token"] == ["start", "status", "status", "final"]
+        assert [f.data["state"] for f in frames if f.event == "status"] == ["summarising", "answering"]
+        assert [f.event for f in frames][:3] == ["start", "status", "status"]
+        stored = store.summary(cid)
+        assert stored is not None and stored.content == summary
+    [primary] = [e for e in events(audit_stream) if e["operation"] == "chat.message"]
+    children = [e for e in events(audit_stream) if e.get("parent_event_id") == primary["event_id"]]
+    assert ("ai_call", "chat.summary") in [(e["action"], e["operation"]) for e in children]
+    written = audit_stream.getvalue()
+    assert "Paletten" not in written and "Groesse" not in written and "Wuensche" not in written
