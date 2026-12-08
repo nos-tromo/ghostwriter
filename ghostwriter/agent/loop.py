@@ -6,8 +6,9 @@ the smaller budget and every round of it asks the model to think. Text goes out 
 arrives, a blank line between two rounds' texts, and the answer stored is exactly what went
 out. A round that asks for calls runs them in order, at most ``MAX_CALLS_PER_ROUND``: a call
 to a tool not offered, with arguments that are not an object or an id the record cannot hold
-(:data:`CALL_ID`), or without its full timeout left of the message's wall is refused to the
-model and never sent; the last also withdraws the tools for the rest of the message. A round
+(:data:`CALL_ID`), or with less than ``TOOL_CUTOFF_S`` left of the message's wall is refused to the
+model and never sent; the last also withdraws the tools for the rest of the message. A call sent takes
+its timeout, or what is left of the wall if that is less. A round
 at its cap (its finish reason ``length``, or its output tokens at its ``max_tokens``: vLLM says
 ``tool_calls`` once a call's name streamed, at the cap too) may have cut its last call: that
 call, its arguments not an object or empty, is refused as cut, and the model reads to make them
@@ -33,8 +34,18 @@ with what the model reads back of it; once the rounds have ended, a stop or a mo
 for each attachment of the question no call opened, none of either after a ``run_python`` or ``search_files``
 call. An error that ended the rounds comes after them, last.
 
-A round goes out without tools past ``MAX_TOOL_ROUNDS``, below ``TOOL_CUTOFF_S`` of the wall,
-or once the tools were withdrawn, and it is the last: the model must answer. The turn also
+A file a call wrote is no card while the answer is at work: its step says what was made, and nothing can be
+downloaded. Once the rounds have ended, however they ended (a stop, an error, a record that could not be
+written), its results become the answer's cards, before the file notices
+(:func:`~ghostwriter.agent.tools.final_outputs`): several files are several results, and only a file that was
+overtaken is left out (written again under its name, made into another by a later call, or an earlier version of
+a document); a file the answer names after its last file was written is a result whatever came after it. A draft
+the model wants an opinion on is the file of an answer that ends with its question.
+
+A round goes out without tools past ``GHOSTWRITER_MAX_TOOL_ROUNDS``, below ``TOOL_CUTOFF_S`` of the wall
+(``GHOSTWRITER_MESSAGE_WALL``), or once the tools were withdrawn, and it is the last: the model must answer.
+A last round that leaves the answer without a result (:func:`_ended_empty`: it asked for calls it was not
+offered, or said nothing and did not end at its cap) ends it with the model error. The turn also
 ends on a round without calls, on a stop (after the call in flight; no round starts once the
 stop is set) and on a model error. A round that fails once the stop is set, as a stalled
 router's read timing out, ends the turn as stopped, not with the model error. No round is
@@ -86,7 +97,9 @@ next message as it will be offered (with sight, while a turn would see), though 
 continuation stopped before it began reads and stores nothing.
 
 The log holds round numbers, counts and exception types; never a message, an argument, a result,
-a label, an image or the router's refusal text.
+a label, an image or the router's refusal text. Each round logs how it ended (its seconds into the
+message, finish reason, calls and output tokens), each call not sent its place, its refusal's token and
+its tool (``?`` for a tool not offered), and a round offered no tools why.
 """
 
 import dataclasses
@@ -125,9 +138,6 @@ from ghostwriter.agent.limits import (
     BUSY_RETRY_S,
     MAX_ANSWER_TOKENS,
     MAX_CALLS_PER_ROUND,
-    MAX_RESULTS_PER_MESSAGE,
-    MAX_TOOL_ROUNDS,
-    MESSAGE_WALL_S,
     REASONING_ANSWER_TOKENS,
     TOOL_CUTOFF_S,
     prompt_tokens,
@@ -142,7 +152,9 @@ from ghostwriter.agent.tools import (
     REFUSALS,
     STRIPPED_TOOLS,
     Refusal,
+    compact,
     echoed_arguments,
+    final_outputs,
     function_tools,
     parse_arguments,
     result_kind,
@@ -333,7 +345,10 @@ class _Progress:
         base: The answer's text before this turn, which a continuation appends to; empty for a new answer.
         shown: Every text sent, in order.
         steps: Steps stored so far.
-        cards: The ids of the files shown as cards.
+        writes: Each call that wrote files, in order: its arguments as compact JSON, and its files; the answer's
+            cards are picked from them when it ends (:func:`~ghostwriter.agent.tools.final_outputs`).
+        written: How many texts had been shown when the last of them was written: what follows is the answer's
+            closing text, where the model names its results.
         withdrawn: Whether the tools were withdrawn for the rest of the message.
         notices: Every notice the user was told, in order.
         next_prompt: Estimates the tokens of the next message's prompt from the answer's text, as the turn stands
@@ -346,7 +361,8 @@ class _Progress:
     base: str = ""
     shown: list[str] = field(default_factory=list)
     steps: int = 0
-    cards: set[str] = field(default_factory=set)
+    writes: list[tuple[str, tuple[OutputFile, ...]]] = field(default_factory=list)
+    written: int = 0
     withdrawn: bool = False
     notices: list[NoticeEvent] = field(default_factory=list)
     next_prompt: Callable[[str], int] | None = None
@@ -602,6 +618,46 @@ def _at_cap(done: RoundDone, cap: int) -> bool:
     return done.finish_reason == "length" or (done.output_tokens is not None and done.output_tokens >= cap)
 
 
+def _untooled(round_no: int, max_rounds: int, withdrawn: bool, left: float) -> str | None:
+    """Tell why a round is offered no tools, if it is not.
+
+    Args:
+        round_no: The round.
+        max_rounds: The rounds that may offer tools (``GHOSTWRITER_MAX_TOOL_ROUNDS``).
+        withdrawn: Whether the tools were withdrawn for the rest of the message.
+        left: The seconds left of the message's wall.
+
+    Returns:
+        ``round limit``, ``withdrawn`` or ``wall``; ``None`` for a round that offers tools.
+    """
+    if round_no > max_rounds:
+        return "round limit"
+    if withdrawn:
+        return "withdrawn"
+    if left < TOOL_CUTOFF_S:
+        return "wall"
+    return None
+
+
+def _ended_empty(done: RoundDone, tools: Sequence[Mapping[str, Any]], cap: int) -> bool:
+    """Tell whether the round that ends a turn leaves it without a result the user can see.
+
+    That is a round that asked for calls it was not offered, so none ran, or one without text; a round without
+    text or calls that ended at its cap is not, as ``answer_cut`` tells it.
+
+    Args:
+        done: How the last round ended, not stopped.
+        tools: The tools it offered.
+        cap: Its ``max_tokens``.
+
+    Returns:
+        Whether the turn ends without a result.
+    """
+    if done.calls and not tools:
+        return True
+    return not done.text.strip() and not (not done.calls and _at_cap(done, cap))
+
+
 def _unique(call: ToolCall, used: set[str], round_no: int) -> ToolCall:
     """Return a call under an id no earlier call of the turn has.
 
@@ -721,9 +777,10 @@ class AgentLoop:
                 them for the store alone.
 
         Yields:
-            TurnEvent: Text, steps, cards and notices as they come, each notice also kept in the answer's
-            progress; ``answer_cut`` after the last round's text when it ended at its cap; then
-            ``document_partial`` and ``document_unread``; an :class:`ErrorEvent` last when the answer ended early.
+            TurnEvent: Text, steps and notices as they come, each notice also kept in the answer's
+            progress; ``answer_cut`` after the last round's text when it ended at its cap; then the answer's
+            cards, ``document_partial`` and ``document_unread``; an :class:`ErrorEvent` last when the answer ended
+            early.
             A continuation yields its text, then ``answer_cut`` unless its round ended cleanly below the cap.
 
         Raises:
@@ -781,16 +838,17 @@ class AgentLoop:
         Returns:
             The seconds; negative once the wall is past.
         """
-        return MESSAGE_WALL_S - (self._clock() - message.started)
+        return self._settings.message_wall_s - (self._clock() - message.started)
 
     def _answer(self, turn: Turn, audit: TurnAudit, message: _Progress) -> Iterator[TurnEvent]:
-        """Set the turn up, run its rounds, then tell what the message read of the files.
+        """Set the turn up, run its rounds, then give the files they left and tell what the message read of the files.
 
         With workbench on and no tool offered to the first round, ``tools_unavailable`` is told before the rounds,
-        and no file notice after them. Otherwise, once the rounds have ended without raising (also on a stop or a
-        model error), each ``document_partial`` of the chat's attachments, then each ``document_unread`` of the
-        question's, is told; an error that ended the rounds comes after them. A turn stopped before it began tells
-        nothing.
+        and no file notice after them. Once the rounds have ended, however they ended, the answer's cards are
+        stored and told (:meth:`_cards`), and what the rounds raised is raised after them. Otherwise (also on a
+        stop or a model error), each ``document_partial`` of the chat's attachments, then each ``document_unread``
+        of the question's, is told; an error that ended the rounds comes after them. A turn stopped before it began
+        tells nothing.
 
         Args:
             turn: The message.
@@ -839,12 +897,22 @@ class AgentLoop:
         # A file of the question the model reads only through a tool makes its first round call one (on vllm).
         opens = bool(to_open(question.files, sees=sight.sees))
         rounds = self._rounds(turn, audit, message, sight, request, current, cap=cap, headers=headers, opens=opens)
-        with closing(rounds):
-            for event in rounds:
-                if isinstance(event, ErrorEvent):
-                    error = event
-                else:
-                    yield event
+        # However the rounds end, the files they left are given: a record that could not be written, or a round
+        # that broke, loses no file a call already wrote.
+        failure: Exception | None = None
+        try:
+            with closing(rounds):
+                for event in rounds:
+                    if isinstance(event, ErrorEvent):
+                        error = event
+                    else:
+                        yield event
+        except Exception as exc:
+            failure = exc
+        for card in self._cards(turn, message):
+            yield ResultEvent(card)
+        if failure is not None:
+            raise failure
         reading = message.reading
         told = (
             []
@@ -858,6 +926,34 @@ class AgentLoop:
             yield message.told(notice)
         if error is not None:
             yield error
+
+    def _cards(self, turn: Turn, message: _Progress) -> list[ResultOut]:
+        """Store the answer's cards, once its rounds have ended: its results, never the versions before them.
+
+        Until then no file of the answer has a card or can be downloaded (a download finds a file by its card).
+
+        Args:
+            turn: The message.
+            message: The answer, with the files its calls wrote.
+
+        Returns:
+            The cards, all stored before the first is told.
+        """
+        # ponytail: a card is dated when the answer ends, up to the message's wall after its file was written, so
+        # it reads expired that much late; pass the call's time to add_result if the file period ever nears the wall.
+        return [
+            self._store.add_result(
+                turn.assistant_message_id,
+                kind=result_kind(output),
+                file_id=output.id,
+                path=output.path,
+                name=output.name,
+                mime=output.mime,
+                size=output.size,
+                preview=_preview(output),
+            )
+            for output in final_outputs(message.writes, "".join(message.shown[message.written :]))
+        ]
 
     def _continue(self, turn: Turn, audit: TurnAudit, message: _Progress) -> Iterator[TurnEvent]:
         """Set a continuation up and run its one round; an error that ended it comes last.
@@ -998,7 +1094,10 @@ class AgentLoop:
         round_no = 0
         while not turn.cancel.is_set():
             round_no += 1
-            tooled = round_no <= MAX_TOOL_ROUNDS and not message.withdrawn and self._left(message) >= TOOL_CUTOFF_S
+            untooled = _untooled(round_no, self._settings.max_tool_rounds, message.withdrawn, self._left(message))
+            tooled = untooled is None
+            if untooled is not None:
+                logger.info("Round {} is offered no tools: {}", round_no, untooled)
             done, tools = yield from self._round(
                 turn,
                 audit,
@@ -1015,6 +1114,14 @@ class AgentLoop:
             if done is not None and not done.stopped and not done.calls and _at_cap(done, cap):
                 yield message.told(NoticeEvent("answer_cut"))
             if done is None or done.stopped or not done.calls or not tools or workbench is None:
+                if done is not None and not done.stopped and _ended_empty(done, tools, cap):
+                    logger.warning(
+                        "Round {} ended the answer without a result: {} characters, {} calls not run",
+                        round_no,
+                        len(done.text),
+                        len(done.calls),
+                    )
+                    yield ErrorEvent("model", MODEL_ERROR)
                 return
             names = request.offer(sight).names
             at_cap = _at_cap(done, cap)
@@ -1142,6 +1249,7 @@ class AgentLoop:
             file_days=self._settings.file_days,
             expired=expired,
             presentations="write_presentation" in names,
+            search="search_files" in names,
             vision=seeing and VIEW_TOOL in names,
             media=media,
             unreachable=self._workbench is not None and discovery is None,
@@ -1266,6 +1374,14 @@ class AgentLoop:
             if done is None:
                 raise RuntimeError("a model round ended without its last event")
             audit.model_called(round=round_no, done=done, outcome="ok", images=count)
+            logger.info(
+                "Model round {} ended at {:.0f} s: {}, {} calls, {} output tokens",
+                round_no,
+                self._clock() - message.started,
+                done.finish_reason,
+                len(done.calls),
+                done.output_tokens,
+            )
             return done, tools
 
     def _fetch(self, turn: Turn, sight: _Sight, fitted: Sequence[Mapping[str, Any]]) -> None:
@@ -1347,7 +1463,7 @@ class AgentLoop:
             return Refusal("cut_arguments", CUT_ARGUMENTS.format(tool=call.name))
         if arguments is None or not CALL_ID.fullmatch(call.id):
             return Refusal("bad_arguments", REFUSALS["bad_arguments"].format(name=call.name))
-        if message.withdrawn or self._left(message) < self._settings.workbench_timeout_s:
+        if message.withdrawn or self._left(message) < TOOL_CUTOFF_S:
             message.withdrawn = True
             return Refusal("no_time", REFUSALS["no_time"])
         return sight.arguments(call.name, arguments)
@@ -1382,13 +1498,20 @@ class AgentLoop:
             sight: The turn's images.
 
         Yields:
-            TurnEvent: The step's ``running`` and final frames, then its new cards.
+            TurnEvent: The step's ``running`` and final frames. The files it wrote are kept for the answer's end.
 
         Returns:
             What the model reads back about it.
         """
         arguments = self._prepare(message, call, index, names, cut, sight)
         if isinstance(arguments, Refusal):
+            logger.info(
+                "Call {} of round {} not sent: {} ({})",
+                index + 1,
+                round_no,
+                arguments.token,
+                call.name if call.name in names else "?",
+            )
             return arguments
         step_id = str(uuid4())
         detail = step_detail(call.name, arguments)
@@ -1404,15 +1527,16 @@ class AgentLoop:
         yield StepEvent(running)
         # Before anything goes out: the chat may hold files from now on, and its delete asks workbench.
         self._store.mark_files(turn.chat_id)
-        timeout = self._settings.workbench_timeout_s
         attempt = 1
         while True:
+            # A call may take what is left of the wall, never more than its own timeout.
+            timeout = min(self._settings.workbench_timeout_s, self._left(message))
             audit.disclosed(tool=call.name, round=round_no, call_id=call.id, attempt=attempt)
             outcome = workbench.call_tool(call.name, arguments, call=turn.call, timeout_s=timeout, images=sight.showing)
             busy = isinstance(outcome, ToolFailure) and outcome.token in BUSY_TOKENS
-            if not busy or attempt == 2 or self._left(message) - BUSY_RETRY_S < timeout:
+            if not busy or attempt == 2 or self._left(message) - BUSY_RETRY_S < TOOL_CUTOFF_S:
                 break
-            if turn.cancel.wait(BUSY_RETRY_S) or self._left(message) < timeout:
+            if turn.cancel.wait(BUSY_RETRY_S) or self._left(message) < TOOL_CUTOFF_S:
                 break
             attempt = 2
         step = self._store.add_step(
@@ -1427,27 +1551,10 @@ class AgentLoop:
             status="ok" if isinstance(outcome, ToolResult) else "error",
         )
         message.steps += 1
-        cards: list[ResultOut] = []
-        if isinstance(outcome, ToolResult):
-            for output in outcome.outputs:
-                if output.id in message.cards or len(message.cards) >= MAX_RESULTS_PER_MESSAGE:
-                    continue
-                message.cards.add(output.id)
-                cards.append(
-                    self._store.add_result(
-                        turn.assistant_message_id,
-                        kind=result_kind(output),
-                        file_id=output.id,
-                        path=output.path,
-                        name=output.name,
-                        mime=output.mime,
-                        size=output.size,
-                        preview=_preview(output),
-                    )
-                )
+        if isinstance(outcome, ToolResult) and outcome.outputs:
+            message.writes.append((compact(arguments), tuple(outcome.outputs)))
+            message.written = len(message.shown)
         yield StepEvent(step)
-        for card in cards:
-            yield ResultEvent(card)
         return outcome
 
 

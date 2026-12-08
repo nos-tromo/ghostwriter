@@ -49,6 +49,12 @@ PAGING: Final = (
     "A long document comes in parts: when read_document's answer has next_part, call it again with part set to "
     "next_part to read on, and say plainly which parts you did not read."
 )
+#: How the model finds what a question needs in a long document, given only while workbench offers ``search_files``:
+#: it searches first and reads the places found, rather than paging through the whole document.
+SEARCH: Final = (
+    "When the user asks about certain topics of a long document, find them with search_files first and read only "
+    "the places it finds: read_document with part set to a hit's location, or the pages around it."
+)
 
 #: How the model works on the files a message attached, given only while tools are offered: in this answer, with the
 #: tools, the figures computed; never a request that the user paste a file, nor a claim that files cannot be opened.
@@ -57,6 +63,16 @@ FILES: Final = (
     "read_document reads documents, text and tables; run_python computes over a file's data (statistics, totals, "
     "filters, comparisons, charts), CSV, Excel and JSON with pandas. Compute figures with run_python, never in your "
     "head. Never ask the user to paste a file's content, and never say you cannot open files."
+)
+#: Which of the files the tools wrote the user is given, and when, as :func:`~ghostwriter.agent.tools.final_outputs`
+#: picks them: nothing while the answer is at work, then its results, as many as were asked for, never the versions
+#: before them; the model names the results after its last call, which settles what a rule cannot tell.
+RESULTS: Final = (
+    "Files a tool writes are shown to the user below your answer, with a download button, only once it ends, and "
+    "only the results: every file the user asked for, but not the versions before it, nor a file a later call "
+    "only used. After your last tool call, name every file that is a result by its file name, and no earlier "
+    "version; do not repeat their content or write links to them. To ask the user about a draft, end your answer "
+    "with the question."
 )
 #: What the prompt says instead of tools while workbench is on but offered none (its discovery failed): files cannot be
 #: read in this answer, and the user is asked to send the message again, never to paste a file's content.
@@ -78,6 +94,7 @@ def system_prompt(
     file_days: int,
     expired: bool,
     presentations: bool = False,
+    search: bool = False,
     vision: bool = False,
     media: bool = False,
     unreachable: bool = False,
@@ -92,9 +109,11 @@ def system_prompt(
         expired: Whether files or tool results of earlier messages have expired.
         presentations: Whether workbench offers ``write_presentation``; the outline-first rule is given
             only then, and only when tools are offered.
+        search: Whether workbench offers ``search_files``; :data:`SEARCH` follows :data:`PAGING` only then, and only
+            when tools are offered.
         vision: Whether the model sees images and is offered ``view_file``; :data:`VISION` follows :data:`PAGING`
-            only then, and only when tools are offered. With ``presentations`` too, :data:`DECK_CHECK` follows the
-            outline-first rule.
+            (and :data:`SEARCH`) only then, and only when tools are offered. With ``presentations`` too,
+            :data:`DECK_CHECK` follows the outline-first rule.
         media: Whether video and audio are offered; :data:`MEDIA` follows :data:`VISION` only then, and only
             with ``vision``, since a clip's frames are looked at with ``view_file``.
         unreachable: Whether workbench is on but offered no tool; without a folder, :data:`UNREACHABLE` then takes
@@ -113,11 +132,12 @@ def system_prompt(
             f"with the tools before you answer about it, and never guess its content. {FILES} Python runs in a sandbox "
             "without network, where this chat's files are read-only: run_python writes new files only into out/, "
             "for example out/report.pdf. To turn a file's data into a table or a document, process the file itself "
-            "with run_python; use write_table only for a few rows you write yourself. Files a tool writes are shown to "
-            "the user below your answer with a download button: name them, and do not repeat their content or write "
-            f"links to them. Files and tool results are deleted {file_days} days after they were made."
+            f"with run_python; use write_table only for a few rows you write yourself. {RESULTS} "
+            f"Files and tool results are deleted {file_days} days after they were made."
         )
         parts.append(PAGING)
+        if search:
+            parts.append(SEARCH)
         if vision:
             parts.append(VISION)
             if media:
