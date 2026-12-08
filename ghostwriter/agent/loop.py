@@ -401,7 +401,8 @@ class _Progress:
     """What one message's answer has done so far.
 
     Attributes:
-        started: The clock's reading when the answer began.
+        started: The clock's reading the message's wall counts from: the answer's start, set again once a
+            compaction's passes have ended.
         base: The answer's text before this turn, which a continuation appends to; empty for a new answer.
         shown: Every text sent, in order.
         steps: Steps stored so far.

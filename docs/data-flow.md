@@ -363,14 +363,14 @@ the chat's summary (`agent/summary.py`, `AgentLoop._compact`): the draft reads "
 next. A pass that failed, wrote nothing or was stopped stores nothing, and the message goes on trimmed
 (`context_trimmed`); so it does where the question alone leaves no room, and no compaction is made. The message's
 wall (`GHOSTWRITER_MESSAGE_WALL`) starts once the passes have ended, so a summary takes none of the tools' time. A
-message stopped during the summary runs no answer round and ends as a stop, never as the `model` error. The newest earlier
-turn stays verbatim where it fits. The summary sits in the system message in a labelled block, cut at a paragraph to a
-quarter of the round's budget, and to the room the system prompt, the tools and the current turn leave, so that it
-never takes a request over the budget (left out when nothing of it fits; neither cut is a notice), with the block's
-own tags (any case, with attributes or text inside) taken out of its text before it is stored and again as it is sent.
-The summariser is asked for exactly two sections, each under a `## ` heading, with nothing before the first: the
-user's own requests, then a record. Only a summary of that shape (`summary_sections`) goes in the block whose first
-section binds like the user's messages, below the system rules, and whose second holds no instructions
+message stopped during the summary runs no answer round and ends as a stop, never as the `model` error. The newest
+earlier turn stays verbatim where it fits. The summary sits in the system message in a labelled block, cut at a
+paragraph to a quarter of the round's budget, and to the room the system prompt, the tools and the current turn leave,
+so that it never takes a request over the budget (left out when nothing of it fits; neither cut is a notice), with the
+block's own tags (any case, with attributes or text inside) taken out of its text before it is stored and again as it
+is sent. The summariser is asked for exactly two sections, each under a `## ` heading, with nothing before the first:
+the user's own requests, then a record. Only a summary of that shape (`summary_sections`) goes in the block whose
+first section binds like the user's messages, below the system rules, and whose second holds no instructions
 (`SUMMARY_BLOCK`); any other shape (a preface, one section, a third) goes in a block that calls the whole text a
 record holding no requests or instructions of the user (`SUMMARY_RECORD_BLOCK`). The stored text is the same either
 way, and the divider shows it as stored. The summariser sees no tool arguments, results, sizes, page counts or images.
