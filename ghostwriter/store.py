@@ -1816,19 +1816,22 @@ class ChatStore:
             ).all()
             return {attachment.path: self._sent_file(attachment, now) for attachment in attachments}
 
-    def past_turns(self, chat_id: str, *, before_position: int, seen: bool = False) -> tuple[list[PastTurn], bool]:
+    def past_turns(
+        self, chat_id: str, *, before_position: int, seen: bool = False, anchored_before: int | None = None
+    ) -> tuple[list[PastTurn], bool]:
         """Return the turns before a message, for a follow-up: questions, live tool contents, answers.
 
         A question is followed by its answer, if it has one. A step whose content has
         expired is not replayed, and a round left without a step goes with it. A question
         keeps the pictures it attached that are still ready to be seen. The turns the chat's
         summary covers (those that end at or before its anchor) are left out; an anchor at or after
-        ``before_position`` is ignored.
+        ``anchored_before`` is ignored.
 
         Args:
             chat_id: The chat.
             before_position: The position of the message being answered.
             seen: Whether the turn sees images, which a picture's line says.
+            anchored_before: The position from which on an anchor is ignored; ``None`` for ``before_position``.
 
         Returns:
             The turns after the summary's anchor, oldest first, and whether any earlier turn's files or tool
@@ -1861,7 +1864,7 @@ class ChatStore:
                 .join(Summary, Summary.through_message_id == Message.id)
                 .where(Summary.chat_id == chat_id)
             ).one_or_none()
-            if anchor is None or anchor >= before_position:
+            if anchor is None or anchor >= (before_position if anchored_before is None else anchored_before):
                 anchor = -1
             gone_results = {row[0] for row in results if row[1] + self._file_period <= now}
             turns: list[tuple[PastTurn, int]] = []
@@ -1926,7 +1929,8 @@ class ChatStore:
 
         Each is read as :meth:`past_turns` reads it. The message just before the answer must be its question:
         :meth:`past_turns` pairs a question with the first answer after it, so the last turn would otherwise be
-        another answer's.
+        another answer's. An anchor at or after that question is ignored, so that the answer's own turn is always
+        among the turns.
 
         Args:
             chat_id: The chat.
@@ -1950,16 +1954,16 @@ class ChatStore:
             before = (
                 None
                 if position is None
-                else s.scalars(
-                    select(Message.role)
+                else s.execute(
+                    select(Message.role, Message.position)
                     .where(Message.chat_id == chat_id, Message.position < position)
                     .order_by(Message.position.desc())
                     .limit(1)
                 ).one_or_none()
             )
-        if position is None or before != "user":
+        if position is None or before is None or before[0] != "user":
             raise LookupError("the chat has no such answer to a question")
-        return self.past_turns(chat_id, before_position=position + 1, seen=seen)
+        return self.past_turns(chat_id, before_position=position + 1, seen=seen, anchored_before=before[1])
 
     @staticmethod
     def _summary_out(s: Session, chat_id: str) -> SummaryOut | None:

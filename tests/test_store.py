@@ -1462,6 +1462,20 @@ def test_answered_turns_honour_the_summary(store: ChatStore) -> None:
     assert [t.question for t in turns] == ["Frage 2", "Frage 3"] and expired is False
 
 
+def test_answered_turns_ignore_a_summary_at_the_continued_answer(store: ChatStore) -> None:
+    """An anchor on the continued answer, or on its question, falls back to none: the answer's turn stays the last."""
+    chat = store.create_chat("user-a")
+    ids = _turns(store, chat.id, 3)
+    for through in ids[2]:
+        store.set_summary(chat.id, through=through, content="Alles bis hier.", turns=3)
+        turns, _ = store.answered_turns(chat.id, ids[2][1])
+        assert [t.question for t in turns] == ["Frage 1", "Frage 2", "Frage 3"]
+        assert turns[-1].end_id == ids[2][1]
+    store.set_summary(chat.id, through=ids[1][1], content="Zwei Runden.", turns=2)
+    turns, _ = store.answered_turns(chat.id, ids[2][1])
+    assert [t.question for t in turns] == ["Frage 3"]
+
+
 def test_answered_turns_keep_the_chat_wide_expired_flag(store: ChatStore, clock: Clock) -> None:
     """Continue is told of a file a summarised turn lost, as the answer's own prompt was."""
     chat = store.create_chat("user-a")

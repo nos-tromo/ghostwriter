@@ -18,14 +18,28 @@ file the model reads only through a tool (:func:`~ghostwriter.agent.notices.to_o
 picture the turn does not see) makes its first round call one: on vllm its ``tool_choice`` is ``required``, and a
 router that refuses that before any text is asked once more with ``auto``.
 
+Every round reads the chat's summary, when it has one, in its system message, and the earlier turns after its
+anchor. Before the first round, a message whose first round would leave earlier turns out (a dry fit of the question
+alone, with the first round's offer and sight) folds the oldest of them into the summary while summaries are on
+(``GHOSTWRITER_SUMMARY``; off, the message goes on trimmed, as before): :class:`StatusEvent` ``summarising`` first,
+then at most ``MAX_SUMMARY_PASSES`` passes (:mod:`ghostwriter.agent.summary`), each one call without tools or
+thinking, in up to ``SUMMARY_TOKENS``, recorded (:meth:`TurnAudit.summarised`) once it ended and then stored, anchored
+at the last turn it folds; then ``answering``, however the passes ended. A pass that failed, wrote nothing, was
+stopped or could not be stored stores nothing and ends the passes: the message goes on trimmed and told, and a stop
+ends it as a stop before the first round does. A record that cannot be written ends the turn. The wall starts again
+once the passes have ended, so that it bounds the tools alone. The first fold plan in the process that cannot meet
+its target logs a warning naming ``GHOSTWRITER_CONTEXT_TOKENS``. The turns folded are only ever before the question,
+so the anchor is never the answer being written, and Regenerate, which replaces only that answer, keeps the summary.
+
 The user is told, as a notice, what limited the answer (:class:`~ghostwriter.agent.notices.NoticeEvent`),
 and the answer's progress keeps each notice told. With workbench on but no tool offered to the first round (its
 discovery failed), ``tools_unavailable`` comes first, before any text, and the prompt asks the model to have the
 message sent again (:data:`~ghostwriter.agent.prompt.UNREACHABLE`); no file notice follows it. The message's first
 round fills a
 :class:`~ghostwriter.agent.context.FitReport`, filled again when the round goes once more without images:
-when the request the router took left earlier turns out, ``context_trimmed`` is told with that request's
-first event, before any text, once per message; a request the router refused tells nothing. The last round,
+when the request the router took sent earlier turns without their tool rounds, ``context_thinned`` is told, and
+when it left earlier turns out, ``context_trimmed``, each with that request's first event, before any text, once per
+message; a request the router refused tells nothing. The last round,
 one without calls and not stopped, that ends at its cap (:func:`_at_cap`, the reasoning cap for a reasoning
 message) is followed by ``answer_cut``. Each call goes into the answer's :class:`~ghostwriter.agent.notices.Reading`
 with what the model reads back of it; once the rounds have ended, a stop or a model error included, the loop tells
@@ -70,14 +84,16 @@ turn with the ``context`` error (:data:`CONTEXT_ERROR`), not the model error, an
 ``GHOSTWRITER_CONTEXT_TOKENS``, which may be above the model's context.
 
 When the answer ends, however it ends, the loop estimates the tokens the next message's prompt starts with
-(:func:`~ghostwriter.agent.context.next_prompt_tokens`: the offer's system prompt and tools, and every turn of the
-chat, this one as it will be replayed) and stores it with the answer; the caller's :class:`TurnOutcome` carries it
-too. A turn stopped before it began has none, and nor has an answer whose estimate failed.
+(:func:`~ghostwriter.agent.context.next_prompt_tokens`: the offer's system prompt with the chat's summary, its tools,
+and every turn after the summary's anchor, this one among them, each in its base form) and stores it with the
+answer; the caller's :class:`TurnOutcome` carries it too. A turn stopped before it began has none, and nor has an
+answer whose estimate failed.
 
 A continued turn (:attr:`Turn.continued`, Continue) goes on with an answer cut at its length limit, in place: one
 round, without tools or thinking, with the budget of a round without thinking, whose text is appended to the
-answer so far (:attr:`_Progress.base`). It sends the earlier turns as any round does, then the turn itself as history
-replays it, the answer so far last (:func:`~ghostwriter.agent.context.continuation`): vllm goes on in that message,
+answer so far (:attr:`_Progress.base`). It never folds turns into the summary. It sends the summary and the earlier
+turns after its anchor as any round does, then the turn itself as history replays it, the answer so far last
+(:func:`~ghostwriter.agent.context.continuation`): vllm goes on in that message,
 any other provider is asked to go on after it. The answer's stored notices are kept as they are, and only
 ``answer_cut`` is computed again: it goes once the round ended cleanly below ``MAX_ANSWER_TOKENS``, and otherwise (a
 failed round, a stop, a cut) stays where it was and is told again, before an error. No other notice is told: the
@@ -85,8 +101,8 @@ round adds no turn to trim and calls no tool. Its estimate of the next prompt is
 next message as it will be offered (with sight, while a turn would see), though its own round went without. A
 continuation stopped before it began reads and stores nothing.
 
-The log holds round numbers, counts and exception types; never a message, an argument, a result,
-a label, an image or the router's refusal text.
+The log holds round and pass numbers, counts and exception types; never a message, an argument, a result,
+a label, an image, a summary or the router's refusal text.
 """
 
 import dataclasses
@@ -103,7 +119,16 @@ from uuid import uuid4
 import openai
 from loguru import logger
 
-from ghostwriter.agent.context import FitReport, PastTurn, continuation, finished_turn, fit, next_prompt_tokens
+from ghostwriter.agent.context import (
+    FitReport,
+    PastTurn,
+    continuation,
+    estimate_tokens,
+    finished_turn,
+    fit,
+    messages_tokens,
+    next_prompt_tokens,
+)
 from ghostwriter.agent.images import (
     UNSEEN,
     ImageBank,
@@ -123,18 +148,22 @@ from ghostwriter.agent.images import (
 )
 from ghostwriter.agent.limits import (
     BUSY_RETRY_S,
+    CHARS_PER_TOKEN,
     MAX_ANSWER_TOKENS,
     MAX_CALLS_PER_ROUND,
     MAX_RESULTS_PER_MESSAGE,
+    MAX_SUMMARY_PASSES,
     MAX_TOOL_ROUNDS,
     MESSAGE_WALL_S,
     REASONING_ANSWER_TOKENS,
+    SUMMARY_TOKENS,
     TOOL_CUTOFF_S,
     prompt_tokens,
 )
 from ghostwriter.agent.notices import NoticeEvent, Reading, to_open
 from ghostwriter.agent.prompt import system_prompt
 from ghostwriter.agent.stream import RoundDone, TextDelta, ToolCall, stream_round
+from ghostwriter.agent.summary import fold_plan, pass_batches, pass_room, summary_messages, summary_text
 from ghostwriter.agent.tools import (
     BUSY_TOKENS,
     CUT_ARGUMENTS,
@@ -273,7 +302,18 @@ class ErrorEvent:
     message: str
 
 
-TurnEvent: TypeAlias = TokenEvent | StepEvent | ResultEvent | NoticeEvent | ErrorEvent
+@dataclass(frozen=True)
+class StatusEvent:
+    """What the answer is doing before its text: summarising earlier turns, then answering.
+
+    Attributes:
+        state: ``summarising`` before the first pass of a compaction; ``answering`` once it ended, however it ended.
+    """
+
+    state: Literal["summarising", "answering"]
+
+
+TurnEvent: TypeAlias = TokenEvent | StepEvent | ResultEvent | NoticeEvent | ErrorEvent | StatusEvent
 
 
 @dataclass
@@ -320,6 +360,20 @@ class TurnAudit(Protocol):
 
         Raises:
             AuditWriteError: When the record could not be written.
+        """
+        ...
+
+    def summarised(self, *, pass_no: int, turns: int, done: RoundDone | None, outcome: Literal["ok", "error"]) -> None:
+        """Record a summary pass once its call ended, before anything of it is stored.
+
+        Args:
+            pass_no: The pass, from 1.
+            turns: The turns it folds.
+            done: How its call ended; ``None`` when it failed.
+            outcome: ``ok``, or ``error`` for a failed call.
+
+        Raises:
+            AuditWriteError: When the record could not be written; nothing of the pass is stored.
         """
         ...
 
@@ -472,14 +526,18 @@ class _Request:
         blind: Makes the offer without either, from workbench's listing for a call without images, for a
             turn that does not see, or once the model refused images; asked at most once, when a round
             first needs it.
-        past: The earlier turns, oldest first.
+        past: The earlier turns after the summary's anchor, oldest first; a compaction's stored pass takes the
+            turns it folded off the front.
         budget: The tokens a round's prompt may take.
+        summary: The chat's summary, which every round's system message carries; ``None`` for none. A compaction's
+            stored pass replaces it.
     """
 
     seeing: _Offer | None
     blind: Callable[[], _Offer]
     past: Sequence[PastTurn]
     budget: int
+    summary: str | None = None
     _blind: _Offer | None = field(default=None, init=False, repr=False)
 
     def offer(self, sight: _Sight) -> _Offer:
@@ -509,7 +567,8 @@ class _Request:
             report: Filled with the earlier turns there were and those replayed; ``None`` for none.
 
         Returns:
-            The messages (:func:`~ghostwriter.agent.context.fit`), their refs still refs; and the tools.
+            The messages (:func:`~ghostwriter.agent.context.fit`), the summary in the system message and their refs
+            still refs; and the tools.
         """
         offer = self.offer(sight)
         tools = offer.tools if tooled else []
@@ -522,6 +581,7 @@ class _Request:
             images=sight.budget,
             view=sight.showing,
             report=report,
+            summary=self.summary,
         )
         return fitted, tools
 
@@ -706,6 +766,8 @@ class AgentLoop:
         self._now = now
         self._vision = vision
         self._media = media
+        # Whether a fold plan has missed its target yet: the process logs that once.
+        self._warned = False
 
     def run(self, turn: Turn, audit: TurnAudit, *, outcome: TurnOutcome | None = None) -> Iterator[TurnEvent]:
         """Answer a message, or go on with its answer for a continued turn.
@@ -784,9 +846,11 @@ class AgentLoop:
         return MESSAGE_WALL_S - (self._clock() - message.started)
 
     def _answer(self, turn: Turn, audit: TurnAudit, message: _Progress) -> Iterator[TurnEvent]:
-        """Set the turn up, run its rounds, then tell what the message read of the files.
+        """Set the turn up, fold the oldest turns into the summary when needed, run its rounds, then tell the files.
 
-        With workbench on and no tool offered to the first round, ``tools_unavailable`` is told before the rounds,
+        The chat's summary and the turns after its anchor are read first. Before the rounds, a compaction
+        (:meth:`_compact`) may fold the oldest of those turns into the summary; the wall starts again after it. With
+        workbench on and no tool offered to the first round, ``tools_unavailable`` is told before the rounds,
         and no file notice after them. Otherwise, once the rounds have ended without raising (also on a stop or a
         model error), each ``document_partial`` of the chat's attachments, then each ``document_unread`` of the
         question's, is told; an error that ended the rounds comes after them. A turn stopped before it began tells
@@ -805,6 +869,7 @@ class AgentLoop:
         settings = self._settings
         seen = self._seen(turn)
         question = self._store.user_turn(turn.chat_id, turn.user_message_id, seen=seen.sees)
+        summary = self._store.summary(turn.chat_id)
         past, expired = self._store.past_turns(turn.chat_id, before_position=question.position, seen=seen.sees)
         request = self._request(
             turn,
@@ -812,6 +877,7 @@ class AgentLoop:
             past=past,
             expired=expired,
             budget=prompt_tokens(settings.context_tokens, reasoning=turn.reasoning),
+            summary=None if summary is None else summary.content,
         )
         attached = [*question.images, *(image for earlier in past for image in earlier.images)]
         sight = _Sight(
@@ -825,10 +891,15 @@ class AgentLoop:
 
         def next_prompt(text: str) -> int:
             # As the turn stands when the answer ends: the offer of the last round (the blind one after a refusal),
-            # and the turn's messages as they were left; read then, never now.
-            return _estimate(request, sight, [*past, finished_turn(question.text, question.images, current, text)])
+            # the summary and the turns after it as a compaction left them, and the turn's messages as they were
+            # left; read then, never now.
+            turns = [*request.past, finished_turn(question.text, question.images, current, text)]
+            return _estimate(request, sight, turns)
 
         message.next_prompt = next_prompt
+        yield from self._compact(turn, audit, sight, request, current[0], headers=headers)
+        # The wall bounds the tools alone: the time a summary took is not theirs.
+        message.started = self._clock()
         # workbench on, yet the first round offers no tool: the user is told first, and the file notices are not
         # told, as the cause of every file left unread is.
         unreachable = self._workbench is not None and not request.offer(sight).tools
@@ -864,8 +935,9 @@ class AgentLoop:
 
         The answer so far is the base its new text is appended to, and its stored notices, read back
         (:meth:`~ghostwriter.agent.notices.NoticeEvent.from_stored`), are its notices, ``answer_cut`` among them
-        until the round has ended cleanly. The turns are read as the answer being continued read them, with sight
-        while the message's turn would see (a picture's line then does not say it was not shown). The round goes as
+        until the round has ended cleanly. The turns are read as the answer being continued read them: the chat's
+        summary, and the turns after its anchor, with sight while the message's turn would see (a picture's line then
+        does not say it was not shown). A continuation never folds turns into the summary. The round goes as
         for a turn that does not see: the blind offer, no tool, no image sent again. The next prompt is estimated
         as :meth:`_answer` estimates it, for the next message as it will be offered: with the offer that sees and
         what images cost while the message's turn would see, the answer as it then reads. A continuation stopped
@@ -890,12 +962,14 @@ class AgentLoop:
         message.base = this.answer
         stored = self._store.answer_notices(turn.assistant_message_id)
         message.notices = [event for value in stored if (event := NoticeEvent.from_stored(value)) is not None]
+        summary = self._store.summary(turn.chat_id)
         request = self._request(
             turn,
             seen,
             past=earlier,
             expired=files_expired,
             budget=prompt_tokens(settings.context_tokens, reasoning=False),
+            summary=None if summary is None else summary.content,
         )
         sight = _Sight(sees=False, budget=None, known={})
         upcoming = _Sight(sees=seen.sees, budget=seen.budget, known={})
@@ -959,6 +1033,145 @@ class AgentLoop:
             yield cut
         else:
             yield message.told(cut)
+
+    def _compact(
+        self,
+        turn: Turn,
+        audit: TurnAudit,
+        sight: _Sight,
+        request: _Request,
+        question: dict[str, Any],
+        *,
+        headers: Mapping[str, str],
+    ) -> Generator[TurnEvent]:
+        """Fold the oldest earlier turns into the chat's summary when the first round would leave turns out.
+
+        A dry fit of the question alone, with the first round's offer and sight, tells whether earlier turns would
+        be left out. Only then, with summaries on, are the turns :func:`~ghostwriter.agent.summary.fold_plan` names
+        folded: in passes of :func:`~ghostwriter.agent.summary.pass_batches`, at most ``MAX_SUMMARY_PASSES``, each
+        sized for a round without thinking. Each pass is one call without tools or thinking, in up to
+        ``SUMMARY_TOKENS``, with the turn's headers and stop; it is recorded once it ended, and then stored, anchored
+        at the last turn it folds, so that the next pass and the rounds read the turns after it. A pass that failed,
+        that wrote nothing or that was stopped, or one that could not be stored, stores nothing and ends the passes:
+        the message goes on trimmed, or as stopped. A record that cannot be written ends the turn. The first plan in
+        the process that cannot meet its target is logged, naming ``GHOSTWRITER_CONTEXT_TOKENS``.
+
+        Args:
+            turn: The message.
+            audit: The turn's audit.
+            sight: The turn's images.
+            request: What the rounds are fitted from; its turns and summary follow each stored pass.
+            question: The question's message.
+            headers: The inference headers.
+
+        Yields:
+            TurnEvent: ``summarising`` before the first pass, and ``answering`` once the passes have ended, however
+            they ended; nothing without a compaction.
+
+        Raises:
+            AuditWriteError: When a pass's record could not be written; nothing of that pass is stored.
+        """
+        if not self._settings.summary:
+            return
+        report = FitReport()
+        request.fitted([question], sight, tooled=True, report=report)
+        if not report.trimmed:
+            return
+        offer = request.offer(sight)
+        head = [{"role": "system", "content": offer.system}, question]
+        tools = estimate_tokens(offer.tools) if offer.tools else 0
+        room = request.budget - messages_tokens(head, sight.budget) - tools
+        plan = fold_plan(room=room, budget=request.budget, past=request.past, images=sight.budget)
+        if plan.count == 0:
+            return
+        if not plan.met and not self._warned:
+            self._warned = True
+            logger.warning(
+                "A summary cannot bring the chat to its target; GHOSTWRITER_CONTEXT_TOKENS may be too small for the "
+                "tools and the summary."
+            )
+        plain = prompt_tokens(self._settings.context_tokens, reasoning=False)
+        batches = pass_batches(request.past[: plan.count], budget=plain)[:MAX_SUMMARY_PASSES]
+        limit = pass_room(plain) * CHARS_PER_TOKEN
+        stored = self._store.summary(turn.chat_id)
+        covered = 0 if stored is None else stored.turns
+        yield StatusEvent("summarising")
+        try:
+            for pass_no, batch in enumerate(batches, start=1):
+                if turn.cancel.is_set():
+                    break
+                done = self._summary_pass(turn, audit, request, batch, pass_no=pass_no, limit=limit, headers=headers)
+                text = None if done is None else summary_text(done)
+                if text is None:
+                    break
+                try:
+                    self._store.set_summary(
+                        turn.chat_id, through=batch[-1].end_id, content=text, turns=covered + len(batch)
+                    )
+                except Exception as exc:
+                    logger.error("Summary pass {} could not be stored: {}", pass_no, type(exc).__name__)
+                    break
+                covered += len(batch)
+                request.past = request.past[len(batch) :]
+                request.summary = text
+        finally:
+            yield StatusEvent("answering")
+
+    def _summary_pass(
+        self,
+        turn: Turn,
+        audit: TurnAudit,
+        request: _Request,
+        batch: Sequence[PastTurn],
+        *,
+        pass_no: int,
+        limit: int,
+        headers: Mapping[str, str],
+    ) -> RoundDone | None:
+        """Run one summary pass's call over the summary so far and its turns, and record it.
+
+        Nothing of the pass's text is shown or logged.
+
+        Args:
+            turn: The message: its stop.
+            audit: The turn's audit.
+            request: Its summary so far.
+            batch: The turns the pass folds, oldest first.
+            pass_no: The pass, from 1.
+            limit: The most characters of a turn's record (:func:`~ghostwriter.agent.summary.summary_messages`).
+            headers: The inference headers.
+
+        Returns:
+            How the call ended, recorded as ``ok``; ``None`` when it failed, which is logged by its type and recorded
+            as ``error``.
+
+        Raises:
+            AuditWriteError: When the record could not be written.
+        """
+        messages = summary_messages(request.summary, batch, limit=limit)
+        done: RoundDone | None = None
+        try:
+            for event in stream_round(
+                self._model,
+                messages,
+                tools=[],
+                headers=headers,
+                cancel=turn.cancel,
+                reasoning=False,
+                max_tokens=SUMMARY_TOKENS,
+            ):
+                if isinstance(event, RoundDone):
+                    done = event
+        except AuditWriteError:
+            raise
+        except Exception as exc:
+            logger.warning("Summary pass {} failed: {}", pass_no, type(exc).__name__)
+            audit.summarised(pass_no=pass_no, turns=len(batch), done=None, outcome="error")
+            return None
+        if done is None:
+            raise RuntimeError("a summary pass ended without its last event")
+        audit.summarised(pass_no=pass_no, turns=len(batch), done=done, outcome="ok")
+        return done
 
     def _rounds(
         self,
@@ -1065,15 +1278,25 @@ class AgentLoop:
         budget = ImageBudget(settings.image_tokens, settings.max_images) if sees else None
         return _Seen(model_sees=model_sees, full=full, sees=sees, budget=budget)
 
-    def _request(self, turn: Turn, seen: _Seen, *, past: Sequence[PastTurn], expired: bool, budget: int) -> _Request:
+    def _request(
+        self,
+        turn: Turn,
+        seen: _Seen,
+        *,
+        past: Sequence[PastTurn],
+        expired: bool,
+        budget: int,
+        summary: str | None,
+    ) -> _Request:
         """Return what a message's rounds are fitted from: its offers, with sight and without, and its earlier turns.
 
         Args:
             turn: The message.
             seen: Whether its turn sees, and the listing for images.
-            past: The earlier turns, oldest first.
+            past: The earlier turns after the summary's anchor, oldest first.
             expired: Whether files or tool results of earlier messages have expired.
             budget: The tokens a round's prompt may take.
+            summary: The chat's summary; ``None`` for none.
 
         Returns:
             The request: the offer that sees while the turn does, and the blind one, made when first needed.
@@ -1102,7 +1325,7 @@ class AgentLoop:
             if seen.sees
             else None
         )
-        return _Request(seeing=seeing, blind=blind, past=past, budget=budget)
+        return _Request(seeing=seeing, blind=blind, past=past, budget=budget, summary=summary)
 
     def _offer(
         self,
@@ -1165,9 +1388,10 @@ class AgentLoop:
         """Fit one round, stream it with its images and record it; a round refused with images goes once more.
 
         The message's first round is fitted with a :class:`~ghostwriter.agent.context.FitReport`, and so is
-        its try without images, which fills the report again. ``context_trimmed`` is told with the first
-        event of the try the router took, before any text, when that try's fit left earlier turns out: the
-        trim told is the one of the request sent and taken, never of one refused. A later round's trim is
+        its try without images, which fills the report again. ``context_thinned``, then ``context_trimmed``, is
+        told with the first event of the try the router took, before any text, when that try's fit sent earlier
+        turns without their tool rounds, or left earlier turns out: what is told is the request sent and taken,
+        never one refused. A later round's thinning or trim is
         not told: the chat was trimmed in the first, and results the model pages past are its own; nor is a
         continuation's, as Continue keeps the answer's notices and computes only ``answer_cut`` again.
         The renditions of the attached pictures the round is the first to send are fetched first, and
@@ -1194,8 +1418,9 @@ class AgentLoop:
                 length, sends it once more free (``auto``), recorded as a failed round as an image refusal is.
 
         Yields:
-            TurnEvent: ``images_dropped`` when it goes again without images; ``context_trimmed`` before the
-            text of the try the router took, when the first round's fit left earlier turns out; the round's text.
+            TurnEvent: ``images_dropped`` when it goes again without images; ``context_thinned`` and
+            ``context_trimmed`` before the text of the try the router took, when the first round's fit thinned or
+            left out earlier turns; the round's text.
 
         Returns:
             How the round ended, ``None`` when the turn ends with it as it failed; and the tools it offered.
@@ -1223,7 +1448,10 @@ class AgentLoop:
                     require_tool=required,
                 ):
                     if report is not None:
-                        # The router took this attempt: its fit is the one sent, and its trim is told, once.
+                        # The router took this attempt: its fit is the one sent, and its thinning and trim are told,
+                        # once.
+                        if report.thinned:
+                            yield message.told(NoticeEvent("context_thinned"))
                         if report.trimmed:
                             yield message.told(NoticeEvent("context_trimmed"))
                         report = None
@@ -1455,16 +1683,18 @@ def _estimate(request: _Request, sight: _Sight, turns: Sequence[PastTurn]) -> in
     """Estimate the tokens the next message's prompt starts with, for an answer and a continuation alike.
 
     Args:
-        request: The message's offers.
+        request: The message's offers and the chat's summary, as a compaction left it.
         sight: The images of the turn the estimate is made for: its offer in force (the one that sees while images
             go to the model, else the blind one) and what an image costs while it sees.
-        turns: Every turn of the chat as the next message replays it, the one just answered the last.
+        turns: Every turn of the chat after the summary's anchor, the one just answered the last; each is counted in
+            its base form.
 
     Returns:
-        The estimate (:func:`~ghostwriter.agent.context.next_prompt_tokens`).
+        The estimate (:func:`~ghostwriter.agent.context.next_prompt_tokens`): the system prompt with the summary,
+        the tools, and the turns.
     """
     offer = request.offer(sight)
-    return next_prompt_tokens(offer.system, offer.tools, turns, images=sight.budget)
+    return next_prompt_tokens(offer.system, offer.tools, turns, images=sight.budget, summary=request.summary)
 
 
 def _estimated(message: _Progress) -> int | None:

@@ -1052,11 +1052,13 @@ class RecordingAudit:
     """A turn's audit that records each write as a line, or fails it.
 
     Attributes:
-        log: ``disclose:<tool>:<round>:<attempt>`` and ``model:<round>:<outcome>``, in order.
+        log: ``disclose:<tool>:<round>:<attempt>``, ``model:<round>:<outcome>`` and
+            ``summary:<pass>:<turns>:<outcome>``, in order.
         rounds: Each ``model_called``'s round, as the loop reported it.
         images: Each ``model_called``'s count of the images the round sent.
         call_ids: Each ``disclosed``'s call id, in order.
-        failing: The writes that fail, ``disclose`` or ``model``.
+        passes: Each ``summarised``'s call, as the loop reported it.
+        failing: The writes that fail, ``disclose``, ``model`` or ``summary``.
         on_model: Called with the round after each ``model_called`` was written.
     """
 
@@ -1066,6 +1068,7 @@ class RecordingAudit:
         self.rounds: list[RoundDone | None] = []
         self.images: list[int] = []
         self.call_ids: list[str] = []
+        self.passes: list[RoundDone | None] = []
         self.failing: set[str] = set()
         self.on_model: Callable[[int], None] | None = None
 
@@ -1105,6 +1108,23 @@ class RecordingAudit:
         self.images.append(images)
         if self.on_model is not None:
             self.on_model(round)
+
+    def summarised(self, *, pass_no: int, turns: int, done: RoundDone | None, outcome: str) -> None:
+        """Record a summary pass.
+
+        Args:
+            pass_no: The pass.
+            turns: The turns it folds.
+            done: How its call ended; ``None`` when it failed.
+            outcome: ``ok`` or ``error``.
+
+        Raises:
+            AuditWriteError: While ``summary`` is failing.
+        """
+        if "summary" in self.failing:
+            raise AuditWriteError("synthetic audit failure")
+        self.log.append(f"summary:{pass_no}:{turns}:{outcome}")
+        self.passes.append(done)
 
 
 class FakeWorkbench:
