@@ -27,8 +27,8 @@ document goes to workbench, which runs the tools over it and hands the results
 back as cards; no file is stored here. A chat goes on as long as its owner
 wants: earlier turns are thinned in the prompt (tool rounds first), and when it
 still outgrows the context its oldest turns are summarised at Send into a
-rolling summary in the system message (`GHOSTWRITER_SUMMARY`). A FastAPI backend keeps the chats in
-SQLite; a React SPA (`@infra/ui`, nginx) is reached only through the edge
+rolling summary in the system message (`GHOSTWRITER_SUMMARY`). A FastAPI
+backend keeps the chats in SQLite; a React SPA (`@infra/ui`, nginx) is reached only through the edge
 gateway. Reasoning is a per-message switch in the composer, off by default; on
 vllm it sets `chat_template_kwargs.enable_thinking`, and the thinking is
 dropped (never shown, stored, replayed or recorded). A picture attached to a
@@ -191,7 +191,7 @@ context is, a ring, from the estimate stored with the last answer. Reference:
 | `frontend/src/components/AttachmentImage.tsx` | a sent picture in the user's bubble, opening full size in a lightbox |
 | `frontend/src/components/NoticeLines.tsx` | an answer's notices as lines under it, Continue on the latest `answer_cut` |
 | `frontend/src/components/SummaryDivider.tsx` | the divider after the message the summary ends at, opening to the summary |
-| `frontend/src/components/ContextNote.tsx`, `hooks/useContextUse.ts`, `lib/context.ts` | the composer's note (nearly full, trimmed; a New chat button), the ring's ratio from the last answer's estimate, `NEAR_FULL_RATIO` |
+| `frontend/src/components/ContextNote.tsx`, `hooks/useContextUse.ts`, `lib/context.ts` | the composer's note (nearly full: "will soon be summarised" with summaries on; thinned: tool results of earlier messages are no longer sent; trimmed), with a New chat button only after a trim, or when nearly full with summaries off; the ring's ratio from the last answer's estimate, `NEAR_FULL_RATIO` |
 | `frontend/src/i18n/` | en and de with key parity; German uses "Sie" |
 | `frontend/nginx/` | sub-path, the stream, body caps, security headers |
 
@@ -284,11 +284,10 @@ the sweep. Never add workers or replicas.
    workbench's 16 KB default plus 512 for the fields its size check leaves out,
    so that a default answer is never cut), and a `read_document` answer is cut
    by whole parts, keeping `next_part`.
-5. The frames are `start` (always first), then `status` (`summarising`, then
-   `answering`, only around a compaction; an unknown state is ignored by the
-   SPA), then `token`, `step`, `result`,
-   `notice` and `error`, then `final` (always last), with a keep-alive comment
-   every 15 s. A `notice` is a code with every detail it has, a file's name
+5. The frames are `start` (always first), then `status`
+   (`summarising`, then `answering`, only around a compaction; the SPA ignores
+   an unknown state), then `token`, `step`, `result`, `notice` and `error`,
+   then `final` (always last), with a keep-alive comment every 15 s. A `notice` is a code with every detail it has, a file's name
    included (`file_id`, `name`, `read`, `total`, `unit`; stored without the
    name, which is read from the attachment when the answer is served):
    `tools_unavailable`, `context_thinned` (earlier turns sent without their
@@ -315,12 +314,12 @@ the sweep. Never add workers or replicas.
    deadlines. The answer is stored with its notices (`messages.notices`; the
    details of a file's notice, its id and counts, follow the content deadline
    through `notices_expire_at`, then only the code stays) and the estimate of the
-   next prompt (`messages.context_estimate`): the system prompt, the tool schemas
+   next prompt (`messages.context_estimate`): the system prompt, the tool schemas,
    the chat's summary and the turns after it in their base form, this answer
    among them, counted by the same code and with `CHARS_PER_TOKEN`, so the ring
-   reads how far the chat is from its next summary. `/api/config` serves the budgets it is read against, `prompt_tokens`
-   and `reasoning_prompt_tokens` (`limits.prompt_tokens` of
-   `GHOSTWRITER_CONTEXT_TOKENS`); the SPA divides the estimate by the one the
+   reads how far the chat is from its next summary. `/api/config` serves the
+   budgets it is read against, `prompt_tokens` and `reasoning_prompt_tokens`
+   (`limits.prompt_tokens` of `GHOSTWRITER_CONTEXT_TOKENS`); the SPA divides the estimate by the one the
    reasoning switch selects, for the ring, and decides "nearly full"
    (`NEAR_FULL_RATIO`, 0.8, a frontend constant) on the same unrounded number.
 

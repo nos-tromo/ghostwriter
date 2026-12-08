@@ -335,15 +335,18 @@ what they read, and a notice never says what is not known to be true. A turn wit
 `document_unread`, and it is true; one with workbench on but not reachable says `tools_unavailable` instead.
 
 **The meter.** At the end of every answer, a regenerated or a continued one included, the server estimates the
-tokens the next prompt starts with: the system prompt, the tool schemas, the chat's summary and the turns after it, each in its
-base form (the question and the answer, no tool rounds, no pictures), this answer among them, counted as the budget is.
-The ring then reads how far the chat is from its next summary: it rises, reaches 100 % when the next Send folds
-the oldest turns into the summary, and falls to about half after it. It is stored with the answer. The SPA divides it by the budget `GET /api/config` serves
-(`prompt_tokens`, or `reasoning_prompt_tokens` while the composer's reasoning switch is on), up to 100 %, as a ring
-beside the switch. From 80 % (`NEAR_FULL_RATIO`, decided on the unrounded share, so the ring and the note agree) the
-ring takes the warning colour; the composer's note says earlier parts will soon be summarised, or, with
-`GHOSTWRITER_SUMMARY=off`, offers a new chat. An empty chat, and an answer stored before
-estimates were kept, show no ring.
+tokens the next prompt starts with: the system prompt, the tool schemas, the chat's summary and the turns after it,
+each in its base form (the question and the answer, no tool rounds; a picture counts as its note), this answer among
+them, counted as the budget is. It is stored with the answer. The ring then reads how far the chat is from its next
+summary: it rises, reaches 100 % when the next Send folds the oldest turns into the summary, and falls to somewhat
+above half after it (the summary's target is half the room left after the system prompt, the tools and the question,
+and the ring counts those too). The SPA divides the estimate by the budget `GET /api/config` serves (`prompt_tokens`,
+or `reasoning_prompt_tokens` while the composer's reasoning switch is on), up to 100 %, as a ring beside the switch.
+From 80 % (`NEAR_FULL_RATIO`, decided on the unrounded share, so the ring and the note agree) the ring takes the
+warning colour. The composer's note then says that earlier parts will soon be summarised, with `GHOSTWRITER_SUMMARY`
+on; with it `off` it offers a new chat. It also offers a new chat after a trim (`context_trimmed`), summaries on or
+off, and says when tool results of earlier messages are no longer sent (`context_thinned`). An empty chat, and an
+answer stored before estimates were kept, show no ring.
 
 **Continue.** On the chat's latest answer cut at its cap, Continue sends one more round to the router, as
 [above](#where-data-goes) (`POST /api/chats/{id}/messages/{message_id}/continue`, recorded as `chat.continue`), and
