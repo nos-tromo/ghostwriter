@@ -10,7 +10,8 @@ A reasoning round (the message's switch) may open inside a think block the chat 
 began in the prompt, so its content is held until a close tag (what came before it is
 reasoning), a separate reasoning field (the endpoint keeps reasoning apart, so the content is
 the answer), or the end of the reply (the held content was the answer), as docint's
-``stream_round`` does. It may answer in up to ``REASONING_ANSWER_TOKENS``.
+``stream_round`` does. It may answer in up to ``REASONING_ANSWER_TOKENS``. A round given a cap of its own (a
+summary pass) answers in that instead, whether it reasons or not.
 
 A continuation round (Continue) goes on in the answer so far, the conversation's last message: it
 asks the model for that (:data:`~ghostwriter.inference.CONTINUE_BODY` on vllm), and the whitespace its
@@ -361,6 +362,7 @@ def stream_round(
     reasoning: bool = False,
     continuation: bool = False,
     require_tool: bool = False,
+    max_tokens: int | None = None,
 ) -> Iterator[TextDelta | RoundDone]:
     """Stream one model round, bounded in tokens, each wait on the router by ``MODEL_TIMEOUT_S``.
 
@@ -377,6 +379,8 @@ def stream_round(
             for that, and keeps the whitespace its reply opens with.
         require_tool (bool): Whether the round must call one of ``tools``
             (:meth:`~ghostwriter.inference.ModelClient.stream` says on which provider that is asked for).
+        max_tokens (int | None): The round's own token cap, such as a summary pass's ``SUMMARY_TOKENS``;
+            ``None`` for the answer's, as ``reasoning`` chooses it.
 
     Yields:
         TextDelta | RoundDone: The visible text as it arrives, then exactly one :class:`RoundDone`.
@@ -384,11 +388,13 @@ def stream_round(
     Raises:
         openai.OpenAIError: Whatever the model call raises.
     """
+    if max_tokens is None:
+        max_tokens = REASONING_ANSWER_TOKENS if reasoning else MAX_ANSWER_TOKENS
     stream = model.stream(
         messages,
         tools=tools,
         headers=headers,
-        max_tokens=REASONING_ANSWER_TOKENS if reasoning else MAX_ANSWER_TOKENS,
+        max_tokens=max_tokens,
         timeout_s=MODEL_TIMEOUT_S,
         reasoning=reasoning,
         continuation=continuation,

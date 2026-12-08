@@ -61,6 +61,7 @@ A continuation (Continue) sends its turn as :func:`continuation` gives it: the t
 the answer so far its last message, and for a provider that does not go on in that message, an instruction after it.
 """
 
+import functools
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -110,10 +111,9 @@ ReplayMode = Literal["images", "notes", "none"]
 #: A form an earlier turn is replayed in: whether it is bare (sent without its tool rounds), and how the pictures of
 #: its question go.
 _Form = tuple[bool, ReplayMode]
-#: A delimiter of the summary's block as a summary's text may hold one, in any case and with white space inside the
-#: tag: taken out of the text, so that the block opens and closes only where
-#: :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK` does.
-_SUMMARY_TAG: Final = re.compile(r"<\s*/?\s*summary\s*>", re.IGNORECASE)
+#: The tag of the summary's block, which a summary's text may hold: taken out of the text, so that the block opens and
+#: closes only where :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK` does.
+SUMMARY_TAG: Final = "summary"
 #: The most pages or slides without text an attachment's line lists.
 LISTED_PAGES: Final = 10
 #: What an Office attachment's line calls its format, by the name's suffix: the keys are
@@ -241,13 +241,47 @@ def cut_at_paragraph(text: str, limit: int) -> str:
     return text[:room] + mark
 
 
+@functools.cache
+def _tags(names: tuple[str, ...]) -> re.Pattern[str]:
+    """Return the pattern of the opening and closing tags of some names, in any case and with white space inside.
+
+    Args:
+        names: The tags' names.
+
+    Returns:
+        The compiled pattern.
+    """
+    alternatives = "|".join(re.escape(name) for name in names)
+    return re.compile(rf"<\s*/?\s*(?:{alternatives})\s*>", re.IGNORECASE)
+
+
+def strip_tags(text: str, names: Sequence[str]) -> str:
+    """Take every opening or closing tag of the given names out of a text, until none is left.
+
+    A tag is taken out in any case and with white space inside it (``< / Summary >``), and again and again until the
+    text stops changing, as taking one out may join the text around it into another (``</sum</summary>mary>``), of
+    the same name or of another.
+
+    Args:
+        text: The text.
+        names: The tags' names, such as ``("summary",)``.
+
+    Returns:
+        The text without those tags.
+    """
+    pattern = _tags(tuple(names))
+    while (stripped := pattern.sub("", text)) != text:
+        text = stripped
+    return text
+
+
 def with_summary(system: str, summary: str | None, *, limit: int | None = None) -> str:
     """Return the system message's text: the system prompt, then the chat's summary in its block.
 
     The summary is model text, written from the chat's questions and answers, which may quote anything: every
     ``<summary>`` or ``</summary>`` tag in it, in any case and with white space inside, is taken out first, again and
-    again until none is left (taking one out may join the text around it into another), so that nothing in it closes
-    the block early and reads as system text outside it.
+    again until none is left (:func:`strip_tags`), so that nothing in it closes the block early and reads as system
+    text outside it.
 
     Args:
         system: The system prompt.
@@ -259,9 +293,7 @@ def with_summary(system: str, summary: str | None, *, limit: int | None = None) 
         ``system`` without a summary; else ``system``, a blank line and
         :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK` holding the summary, its delimiters taken out.
     """
-    text = "" if summary is None else summary
-    while (stripped := _SUMMARY_TAG.sub("", text)) != text:
-        text = stripped
+    text = strip_tags("" if summary is None else summary, (SUMMARY_TAG,))
     if not text.strip():
         return system
     if limit is not None:
