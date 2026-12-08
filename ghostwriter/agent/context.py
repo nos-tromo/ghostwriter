@@ -327,7 +327,7 @@ def with_summary(system: str, summary: str | None, *, limit: int | None = None, 
     ``<summary>`` or ``</summary>`` tag in it, in any case and with white space, attributes or text inside, is taken out
     first, again and again until none is left (:func:`strip_tags`), so that nothing in it closes the block early and
     reads as system text outside it. Its block follows from its shape, judged whole before any cut, so that every stored
-    summary is judged the same way: only one of the two sections the summariser is asked for
+    summary is judged the same way: only a summary of the two sections the summariser is asked for
     (:func:`~ghostwriter.agent.summary.summary_sections`) goes in :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK`,
     whose first section binds as the user's messages do; any other in
     :data:`~ghostwriter.agent.prompt.SUMMARY_RECORD_BLOCK`, a record alone. The text is sent as it is either way, or cut
