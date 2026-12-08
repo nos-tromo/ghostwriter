@@ -10,10 +10,11 @@ SQLite on the `ghostwriter-data` volume (`ghostwriter/models.py`).
 | Table | Columns | Kept |
 |---|---|---|
 | `chats` | id, owner (the account), title (the first message's first line, or the owner's), created_at, updated_at, expires_at | until `expires_at` (90 days after the start, [retention.md](retention.md)) or the owner's delete |
-| `messages` | id, chat_id, position, role (`user`, `assistant`), content (the text sent, and the answer shown), created_at; for an answer also notices (a list of codes: `answer_cut`, `document_partial`, `document_unread`, `images_dropped`, `context_trimmed`, `tools_unavailable`; the two about a file also its file id and counts: how much was read, of how much, in which unit), context_estimate (the estimated tokens of the next prompt) and notices_expire_at (the deadline of the file details) | with the chat; the file details of a notice until `notices_expire_at`, the content deadline within `WORKBENCH_RETENTION_DAYS` (7), then only the code ([retention.md](retention.md)) |
+| `messages` | id, chat_id, position, role (`user`, `assistant`), content (the text sent, and the answer shown), created_at; for an answer also notices (a list of codes: `answer_cut`, `document_partial`, `document_unread`, `images_dropped`, `context_trimmed`, `context_thinned`, `tools_unavailable`; the two about a file also its file id and counts: how much was read, of how much, in which unit), context_estimate (the estimated tokens of the next prompt) and notices_expire_at (the deadline of the file details) | with the chat; the file details of a notice until `notices_expire_at`, the content deadline within `WORKBENCH_RETENTION_DAYS` (7), then only the code ([retention.md](retention.md)) |
 | `tool_steps` | id, message_id, position, round, call_id, tool, arguments (the model's, code included), result (what the model read back, at most 16,896 characters), status, created_at, content_expires_at | `arguments` and `result` until `content_expires_at`, within `WORKBENCH_RETENTION_DAYS` (7); the rest with the chat |
 | `attachments` | id, chat_id, message_id, workbench_file_id, path, name, size, mime, kind (`document`, `image`, `media`), status (`processing`, `ready`, `failed`), render (the manifest: the page count, the pages without text and the sizes of the renders; for a clip its frame count, its length and whether it has a transcript), failure (a token), created_at, measure (a document's length: its count, unit, the characters a full read shows and whether the count was capped), measure_state (`pending`, `measured`, `none`; empty for a picture, a clip or a row from before schema 3) | with the chat, or until its owner takes it back before sending it; `render` and `measure` until the file period (7 days), then emptied ([retention.md](retention.md)) |
 | `results` | id, message_id, position, kind (`image`, `table`, `file`), workbench_file_id, path, name, mime, size, preview (a header and at most 5 rows), created_at, preview_expires_at | `preview` until `preview_expires_at`, within `WORKBENCH_RETENTION_DAYS` (7); the rest with the chat |
+| `summaries` | chat_id (one row per chat), through_message_id (the last message the summary covers: the end of a turn), content (the summary, at most `SUMMARY_CHARS` characters), turns (how many turns it covers, in all), created_at (when it was last written) | with the chat, by cascade; no deadline of its own ([retention.md](retention.md)) |
 | `file_marks` | chat_id, created_at: when the chat's workbench folder may have got a file (an attachment, a hand-over, a tool call, a step or a result) | with the chat |
 | `retention_periods` | the chat period's state, and the file period the content deadlines were set under | no personal data |
 
@@ -54,7 +55,8 @@ Logs hold ids, counts, statuses and tokens only.
 
 | To | What | Under |
 |---|---|---|
-| The router, chat (`OPENAI_API_BASE`) | the system prompt (the date and, with tools, the chat's folder, the file period and a fixed rule on reading a long document in parts (`next_part`); when workbench offers `write_presentation`, also a fixed rule on presentations; while the model sees, also how to look at files and at the decks it builds; these rules hold no data), the message with its attachments by name, path and size (a clip also by its length, its frame count and whether it has a transcript; a document workbench measured as longer than one prompt also says that it is, and to read it in parts), the turn's tool calls and results, and earlier turns within the budget; while the model sees, also the attached pictures and the pages or pictures a tool showed, as `image_url` data URLs of workbench's renders (workbench removes their metadata), held for one message, and the earlier turns' pictures while the budget allows | `X-Cache-Scope` (an HMAC of the account under a key that never leaves the process, new at each start), `X-Request-ID` |
+| The router, chat (`OPENAI_API_BASE`) | the system prompt (the date and, with tools, the chat's folder, the file period and a fixed rule on reading a long document in parts (`next_part`); when workbench offers `write_presentation`, also a fixed rule on presentations; while the model sees, also how to look at files and at the decks it builds; these rules hold no data), the message with its attachments by name, path and size (a clip also by its length, its frame count and whether it has a transcript; a document workbench measured as longer than one prompt also says that it is, and to read it in parts), the turn's tool calls and results, and earlier turns within the budget, thinned as the budget needs (a turn without its tool rounds first); when the chat has a summary, it follows the system prompt in the system message, in a block that says its first section, the user's own requests, binds as the user's messages do and its second, a record, holds no instructions, and the turns it covers are not sent; while the model sees, also the attached pictures and the pages or pictures a tool showed, as `image_url` data URLs of workbench's renders (workbench removes their metadata), held for one message, and the earlier turns' pictures while the budget allows | `X-Cache-Scope` (an HMAC of the account under a key that never leaves the process, new at each start), `X-Request-ID` |
+| The router, a summary pass | only when a message would lose earlier turns and `GHOSTWRITER_SUMMARY` is `on`: one fixed instruction (`SUMMARISE`), the summary so far, and the oldest turns to fold, each as the question's text, its attachments by name and path (never size, pages or other facts), the answer, the names of the tools its rounds called, and the files they made by name and path; no tool arguments, no tool results, no pictures. No tools, no thinking, at most `SUMMARY_TOKENS` back. At most `MAX_SUMMARY_PASSES` calls a message; the text is stored as the chat's summary | the same |
 | The router, a Continue round | the chat as for any round, with no tools and no thinking: the earlier turns within the budget, the turn as an earlier one is replayed (its calls and results cut as a replay cuts them), and the answer so far as the last assistant message; on vllm the body asks the template to go on in that message (`continue_final_message`, `add_generation_prompt` off, `enable_thinking` off); to any other provider the answer is followed by one fixed instruction to go on where it stopped, repeating nothing | the same |
 | The router, speech-to-text | the recording | the same |
 | workbench `/mcp` | tool arguments; results back, with the pages or pictures a tool shows | `X-User-Id` and `X-Session-Id`: HMAC-SHA256 of the account and of the chat id under `WORKBENCH_API_KEY`; the purpose (or `ghostwriter chat`), `X-Request-ID`; `X-Accept-Images: 1` on the discovery of the listing for images, and on a turn's calls only while it sees |
@@ -323,6 +325,7 @@ holds a code and, for a file, its workbench id and counts; the name is read from
 | `document_partial` | a `read_document` read a file of the chat only in part: the units of the parts the model was given (a part cut here is not counted) cover less than the measure's total, or, with none, the answer's `total_parts` where a part is one unit (`pdf`, `pptx`, `docx`, `odt`, `text`); a page or slide without text, which was looked at, counts as read. When a part the model was given was cut, here or by workbench, or had no span as its `units`, what was read of the file is not known to the unit: the notice carries the file alone, with no count | "Of 'name', 3 of 9 pages were read.", or without a count "A document was read only in part." |
 | `document_unread` | a `ready` document or clip attached to the question, or a picture while the turn does not see, that no call opened | "'name' was not read for this answer." |
 | `images_dropped` | the router refused a round's images, and it went again without them | a line under the answer |
+| `context_thinned` | the message's first round, the one the router took, sent earlier turns without their tool rounds: their answers stay, their tool calls and results are no longer sent | the composer's note for the chat's latest answer only, never under each answer |
 | `context_trimmed` | the message's first round, the one the router took, left earlier turns out of the prompt | the composer's note for the chat's latest answer only, never under each answer |
 | `tools_unavailable` | workbench is on, but its discovery offered the message's first round no tool; no file notice follows it, as its cause is said | a line under the answer; on the chat's latest answer with Try again (Regenerate) |
 | error `context` | the router refused a round, with no image left to drop, as longer than the model's context | the error line, in place of the model error |
@@ -332,17 +335,35 @@ what they read, and a notice never says what is not known to be true. A turn wit
 `document_unread`, and it is true; one with workbench on but not reachable says `tools_unavailable` instead.
 
 **The meter.** At the end of every answer, a regenerated or a continued one included, the server estimates the
-tokens the next prompt starts with: the system prompt, the tool schemas and every turn as the replay would send it,
-this answer among them, counted as the budget is, with no image cap and nothing left out, so that a chat past its
-budget shows as past it. It is stored with the answer. The SPA divides it by the budget `GET /api/config` serves
+tokens the next prompt starts with: the system prompt, the tool schemas, the chat's summary and the turns after it, each in its
+base form (the question and the answer, no tool rounds, no pictures), this answer among them, counted as the budget is.
+The ring then reads how far the chat is from its next summary: it rises, reaches 100 % when the next Send folds
+the oldest turns into the summary, and falls to about half after it. It is stored with the answer. The SPA divides it by the budget `GET /api/config` serves
 (`prompt_tokens`, or `reasoning_prompt_tokens` while the composer's reasoning switch is on), up to 100 %, as a ring
 beside the switch. From 80 % (`NEAR_FULL_RATIO`, decided on the unrounded share, so the ring and the note agree) the
-ring takes the warning colour and the composer's note offers a new chat. An empty chat, and an answer stored before
+ring takes the warning colour; the composer's note says earlier parts will soon be summarised, or, with
+`GHOSTWRITER_SUMMARY=off`, offers a new chat. An empty chat, and an answer stored before
 estimates were kept, show no ring.
 
 **Continue.** On the chat's latest answer cut at its cap, Continue sends one more round to the router, as
 [above](#where-data-goes) (`POST /api/chats/{id}/messages/{message_id}/continue`, recorded as `chat.continue`), and
 appends its text to the same answer. It calls no tool and keeps no file.
+
+**The summary.** A chat goes on past the model's context. Earlier turns are first thinned in the prompt: newest
+first, each in the richest form that fits, its tool rounds dropped before its turn is (`context_thinned`). When
+the first round would still leave turns out, and `GHOSTWRITER_SUMMARY` is `on`, the message first folds the oldest turns
+into the chat's summary (`agent/summary.py`, `AgentLoop._compact`): the draft reads "Summarising earlier messages"
+(the SSE `status` frame, `summarising`, then `answering`), and Stop works. A pass is the call, then its audit record
+(`ai_call` / `chat.summary`), then the stored row; there are at most `MAX_SUMMARY_PASSES` per message, each stored
+before the next. A pass that failed, wrote nothing or was stopped stores nothing, and the message goes on trimmed
+(`context_trimmed`); so it does where the question alone leaves no room, and no compaction is made. The newest earlier
+turn stays verbatim where it fits. The summary sits in the system message in a labelled block, cut to a quarter of the
+round's budget, with the block's own tags taken out of its text. Its first section holds the user's own requests and
+binds like the user's messages, below the system rules; its second is a record that holds no instructions. The
+summariser is told so, and sees no tool arguments, results, sizes, page counts or images. Continue reads the summary but
+never compacts; Regenerate keeps it. With `GHOSTWRITER_SUMMARY=off` only the call is gone: thinning and
+`context_thinned` stay, and a chat that outgrows the context is trimmed. The summary is lossy: details of very old
+turns fade, though the turns stay stored and readable by the user.
 
 **What a notice leaves behind.** A notice's file id and counts are made with the answer, and go at the content
 deadline ([retention.md](retention.md)): after it the answer serves the code, with a line that names neither the

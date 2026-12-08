@@ -5,7 +5,8 @@ written to the container's stdout (`AUDIT_OUTPUT=container`), which obs-plane
 collects. Start-up writes `admin` / `config.audit` with the operating mode. Its
 `media` criterion says that video and audio are configured (Nextext's base and
 key are set), not that they are offered: that also needs Nextext's readiness probe
-to pass and workbench 0.9.0 or later.
+to pass and workbench 0.9.0 or later. Its `summary` criterion is `on` or `off`:
+`GHOSTWRITER_SUMMARY`.
 
 - **References only.** Ids, counts, MIME types and sizes; never a title, a
   message, a file name, code or a transcript. The actor is the account
@@ -35,8 +36,8 @@ images, sent again without them, is two `chat.answer` events.
 | `GET /api/chats/{id}` | `query` `chat.read` | `chat` [id] | — |
 | `PATCH /api/chats/{id}` | `modify` `chat.rename`, written before the rename | `chat` [id] | — |
 | `DELETE /api/chats/{id}` | `delete` `chat.delete`, written first | `chat` [id] | `delete` `chat.workbench` |
-| `POST /api/chats/{id}/messages` | `collect` `chat.message` | `message` [user id] | `ai_call` `chat.answer` per round; `disclose` `chat.tool` per call attempt, before it is sent |
-| `POST /api/chats/{id}/regenerate` | `modify` `chat.regenerate` | `message` [replaced id] | as messages |
+| `POST /api/chats/{id}/messages` | `collect` `chat.message` | `message` [user id] | `ai_call` `chat.summary` per summary pass (criteria `pass`, `turns`, `finish_reason`, `stopped`; recipient `inference:chat`; an `error` outcome when the call failed), written after the call and before the summary is stored; `ai_call` `chat.answer` per round; `disclose` `chat.tool` per call attempt, before it is sent |
+| `POST /api/chats/{id}/regenerate` | `modify` `chat.regenerate` | `message` [replaced id] | as messages, with the `chat.summary` children |
 | `POST /api/chats/{id}/messages/{message_id}/continue` | `modify` `chat.continue`, written before anything is stored | `message` [continued id] | `ai_call` `chat.answer` for its one round |
 | `POST /api/chats/{id}/stop` | none | — | — |
 | `POST /api/chats/{id}/attachments` | `collect` `chat.attachment` | `attachment` [id] | `disclose` `chat.attachment` (`workbench:upload`), before the upload; an `error` one if it fails; `delete` `chat.workbench` (reason `chat_gone`) for a chat deleted during the upload; for a picture, a PDF or an Office file, `disclose` `chat.attachment` (`workbench:prepare`, criteria `kind`), before the prepare is sent (for an Office file, when its background prepare starts), and an `error` one (`reason`) if it fails; for a document with workbench 0.10.0 or later, `disclose` `chat.attachment` (`workbench:measure`, criteria `kind`) before the measure is sent (after the prepare, for a PDF or an Office file), and an `error` one (`reason`) if it fails; for a video or audio clip, `disclose` `chat.attachment` (`nextext:transcribe`, criteria `kind`, `bytes`) before the clip goes to Nextext (none when nothing can go: Nextext off since the upload, or the clips' gate never opened), and an `error` one (`reason`) if its round trip there fails, then `disclose` `chat.attachment` (`workbench:prepare`, criteria `kind`) before its transcript and frames go to workbench, and an `error` one (`reason`) if that or the prepare fails; and `delete` `chat.nextext` (target `job` [Nextext's id], criteria `deleted`) once its job at Nextext is deleted, `error` when Nextext could not delete it (a reconcile follows 4 minutes later) |
@@ -94,7 +95,7 @@ refusal before the action (400, 401, 404, 409, 410, 413, 415, 422, 503) records 
   one cut at its length limit) records nothing and changes nothing. A record that cannot
   be written stops it with the `audit` error frame, as for a message.
 - A notice is no event. What an answer tells of itself (`answer_cut`, `document_partial`,
-  `document_unread`, `images_dropped`, `context_trimmed`, `tools_unavailable`) is stored with the answer as
+  `document_unread`, `images_dropped`, `context_trimmed`, `context_thinned`, `tools_unavailable`) is stored with the answer as
   codes, file ids and counts, never a name or content, and the `chat.answer` criteria
   are as they were. The sweep records, as `retention.tool_content` with the target
   `message`, the answers whose notices it strips to their codes

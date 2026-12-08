@@ -24,7 +24,10 @@ Ghostwriter is the federation's chat assistant first: plain conversation is a
 full use of it, also with workbench off or unreachable (no tool is offered, and
 the composer hides the paperclip). Files are what it can also do: an attached
 document goes to workbench, which runs the tools over it and hands the results
-back as cards; no file is stored here. A FastAPI backend keeps the chats in
+back as cards; no file is stored here. A chat goes on as long as its owner
+wants: earlier turns are thinned in the prompt (tool rounds first), and when it
+still outgrows the context its oldest turns are summarised at Send into a
+rolling summary in the system message (`GHOSTWRITER_SUMMARY`). A FastAPI backend keeps the chats in
 SQLite; a React SPA (`@infra/ui`, nginx) is reached only through the edge
 gateway. Reasoning is a per-message switch in the composer, off by default; on
 vllm it sets `chat_template_kwargs.enable_thinking`, and the thinking is
@@ -169,6 +172,7 @@ context is, a ring, from the estimate stored with the last answer. Reference:
 | `ghostwriter/agent/limits.py` | the caps per message |
 | `ghostwriter/agent/loop.py` | `AgentLoop`: rounds and tool calls within the caps; the notices it tells, `_refuses_context` (the `context` error), the estimate stored with every answer (`TurnOutcome`), and Continue (`Turn.continued`: one round, no tools, no thinking, appended in place) |
 | `ghostwriter/agent/notices.py` | `NoticeEvent` (the live frame with a file's name, the stored form without it), `Reading` (what a message's calls opened and read: `document_partial`, `document_unread`), `SentFile`, `to_open` (the question's files the model reads only through a tool), `covered` (the union of the units read) |
+| `ghostwriter/agent/summary.py` | the chat's summary: `fold_plan` (how many of the oldest turns to fold), `pass_batches` (the turns of each pass, within a round's budget), `turn_record` and `summary_messages` (what the summariser sees), `summary_text` (the output kept) |
 | `ghostwriter/agent/stream.py`, `reasoning.py` | one streamed round; reasoning stripped (docint's) |
 | `ghostwriter/agent/context.py` | the prompt fitted to the budget; follow-ups replayed; `FitReport` (the earlier turns there were and those replayed, from the first round); `next_prompt_tokens` and `finished_turn` (the estimate of the next prompt, counted as `fit` sizes); `continuation` (a continued turn's messages); `LONGER_THAN_A_PROMPT` in a document's line |
 | `ghostwriter/agent/images.py` | image refs, their token estimate, the notes where one gives way, the `ImageBank` and `materialise` (refs to data URLs, as a round goes out) |
@@ -186,6 +190,7 @@ context is, a ring, from the estimate stored with the last answer. Reference:
 | `frontend/src/components/AttachmentTiles.tsx` | the composer's tiles: uploading, processing (a clip: transcribing), ready, failed; preview and lightbox (a clip has neither: its icon only) |
 | `frontend/src/components/AttachmentImage.tsx` | a sent picture in the user's bubble, opening full size in a lightbox |
 | `frontend/src/components/NoticeLines.tsx` | an answer's notices as lines under it, Continue on the latest `answer_cut` |
+| `frontend/src/components/SummaryDivider.tsx` | the divider after the message the summary ends at, opening to the summary |
 | `frontend/src/components/ContextNote.tsx`, `hooks/useContextUse.ts`, `lib/context.ts` | the composer's note (nearly full, trimmed; a New chat button), the ring's ratio from the last answer's estimate, `NEAR_FULL_RATIO` |
 | `frontend/src/i18n/` | en and de with key parity; German uses "Sie" |
 | `frontend/nginx/` | sub-path, the stream, body caps, security headers |
@@ -228,7 +233,20 @@ the sweep. Never add workers or replicas.
    (`TURN_THREADS`), not the shared pool, and `sse.aiter_sync_gen` bridges it to
    the event loop.
 4. Each round: `context.fit` builds the messages within the prompt budget,
-   replaying earlier turns newest first. `agent/stream.py` streams the round
+   replaying earlier turns newest first in two passes: each in its base form
+   (question and answer, no tool rounds) while it fits, then each raised to the
+   richest form that still fits. The chat's summary, if any, goes into the
+   system message in the labelled `SUMMARY_BLOCK`, cut to a quarter of the
+   budget; the turns it covers are not read (`ChatStore.past_turns`). Before
+   the first round `AgentLoop._compact` fits the question alone dry. When
+   earlier turns would be left out and `GHOSTWRITER_SUMMARY` is on, it folds
+   the oldest into the summary in at most `MAX_SUMMARY_PASSES` passes: each is
+   the call (`summary.py`; no tools, no thinking, no tool arguments, results or
+   pictures), then its audit record (`ai_call` / `chat.summary`), then the
+   stored row, so a failed, empty or stopped pass stores nothing and the
+   message goes on trimmed. A question that leaves no room folds nothing.
+   Continue reads the summary and never compacts; Regenerate keeps it.
+   `agent/stream.py` streams the round
    through `ModelClient` and strips the reasoning. Each tool call is disclosed
    (`disclose` / `chat.tool`) before it goes to `WorkbenchClient.call_tool`
    over MCP, which never raises. Each round is then recorded (`ai_call` /
@@ -266,12 +284,15 @@ the sweep. Never add workers or replicas.
    workbench's 16 KB default plus 512 for the fields its size check leaves out,
    so that a default answer is never cut), and a `read_document` answer is cut
    by whole parts, keeping `next_part`.
-5. The frames are `start` (always first), then `token`, `step`, `result`,
+5. The frames are `start` (always first), then `status` (`summarising`, then
+   `answering`, only around a compaction; an unknown state is ignored by the
+   SPA), then `token`, `step`, `result`,
    `notice` and `error`, then `final` (always last), with a keep-alive comment
    every 15 s. A `notice` is a code with every detail it has, a file's name
    included (`file_id`, `name`, `read`, `total`, `unit`; stored without the
    name, which is read from the attachment when the answer is served):
-   `tools_unavailable` and `context_trimmed` before any text;
+   `tools_unavailable`, `context_thinned` (earlier turns sent without their
+   tool rounds) and `context_trimmed` before any text;
    `images_dropped` where it happens;
    `answer_cut` after the text, when the last round, one without calls, ended
    at its token cap; then, once the rounds have ended (a stop or a model error
@@ -295,9 +316,9 @@ the sweep. Never add workers or replicas.
    details of a file's notice, its id and counts, follow the content deadline
    through `notices_expire_at`, then only the code stays) and the estimate of the
    next prompt (`messages.context_estimate`): the system prompt, the tool schemas
-   and every turn as `fit` would replay it, this answer among them, counted by
-   the same code and with `CHARS_PER_TOKEN`, so a chat past its budget shows as
-   past it. `/api/config` serves the budgets it is read against, `prompt_tokens`
+   the chat's summary and the turns after it in their base form, this answer
+   among them, counted by the same code and with `CHARS_PER_TOKEN`, so the ring
+   reads how far the chat is from its next summary. `/api/config` serves the budgets it is read against, `prompt_tokens`
    and `reasoning_prompt_tokens` (`limits.prompt_tokens` of
    `GHOSTWRITER_CONTEXT_TOKENS`); the SPA divides the estimate by the one the
    reasoning switch selects, for the ring, and decides "nearly full"
@@ -392,8 +413,10 @@ strict; lines are 120 characters.
 - `CHARS_PER_TOKEN` and `limits.prompt_tokens`: they size the prompt budget,
   the `too_long` of a measured document (`store.py`), the next-prompt estimate
   and the budgets `/api/config` serves, which the ring and "nearly full" divide
-  by (`NEAR_FULL_RATIO` and `lib/context.ts`).
-- The schema (now version 3: attachments carry `kind`, `status`, `render`,
+  by (`NEAR_FULL_RATIO` and `lib/context.ts`); the summary's own caps are in
+  `agent/limits.py` (`SUMMARY_*`, `MAX_SUMMARY_PASSES`).
+- The schema (now version 4: the table `summaries` holds a chat's summary and
+  the message it ends at; version 3: attachments carry `kind`, `status`, `render`,
   `failure`, `measure`, `measure_state`; answers `notices`,
   `context_estimate`, `notices_expire_at`): raise `SCHEMA_VERSION` in `db.py` and add
   `MIGRATIONS[<previous version>]`, one step per version. A file from a newer
