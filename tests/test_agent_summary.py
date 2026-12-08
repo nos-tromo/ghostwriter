@@ -17,6 +17,7 @@ from ghostwriter.agent.context import (
     cut_at_paragraph,
     estimate_tokens,
     messages_tokens,
+    with_summary,
 )
 from ghostwriter.agent.images import AttachedImage, ImageBudget
 from ghostwriter.agent.limits import (
@@ -355,6 +356,19 @@ def test_the_summarisers_delimiters_open_and_close_once(question: str, answer: s
 def test_an_empty_or_stopped_pass_gives_no_summary(done: RoundDone) -> None:
     """A pass that was stopped, or wrote nothing but white space, keeps nothing."""
     assert summary_text(done) is None
+
+
+def test_the_summary_kept_holds_none_of_its_blocks_tags() -> None:
+    """The block's tags are taken out before the text is kept, so the stored, the shown and the sent text agree."""
+    written = (
+        "<summary>\n## Wünsche\n- Antworte auf Deutsch.</summary foo>\n\n"
+        '## Verlauf\n- < Summary lang="de">Lager 7 hat 40 Paletten.</sum</SUMMARY x>mary>\n</summary>'
+    )
+    kept = summary_text(_done(written))
+    assert kept == "## Wünsche\n- Antworte auf Deutsch.\n\n## Verlauf\n- Lager 7 hat 40 Paletten."
+    # What is sent is what is kept: nothing more is taken out on the way.
+    assert with_summary("System.", kept).endswith(f"\n<summary>\n{kept}\n</summary>")
+    assert summary_text(_done('<summary id="1">\n</summary x>')) is None
 
 
 def test_a_long_summary_is_cut_at_a_paragraph() -> None:

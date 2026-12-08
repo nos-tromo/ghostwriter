@@ -21,7 +21,8 @@ two characters; a turn too long for a pass goes alone, its record cut to the roo
 fits too. A summary so far is kept to ``SUMMARY_CHARS`` of its own characters, so its line breaks may take a pass
 over the room by as many characters, some tens of tokens for one of about 900 words; a pass answers in
 ``SUMMARY_TOKENS``, below the ``MAX_ANSWER_TOKENS`` a round without thinking keeps free, which leaves room for that.
-The text kept of a pass (:func:`summary_text`) is its output, trimmed, and cut at a paragraph to ``SUMMARY_CHARS``.
+The text kept of a pass (:func:`summary_text`) is its output, the summary block's tags taken out, trimmed, and cut at
+a paragraph to ``SUMMARY_CHARS``.
 
 Nothing here logs: a summary, a question, an answer and a file's name never reach a log.
 """
@@ -386,11 +387,13 @@ def summary_text(done: RoundDone) -> str | None:
         done: How the pass's round ended.
 
     Returns:
-        ``None`` when the pass was stopped, or wrote nothing but white space. Else its text, trimmed, and cut at a
-        paragraph (:func:`~ghostwriter.agent.context.cut_at_paragraph`) to ``SUMMARY_CHARS``; a pass that ended at
-        its token cap is kept, cut the same way.
+        ``None`` when the pass was stopped, or wrote nothing but white space and the block's tags. Else its text, the
+        tags of the block it is sent in taken out (:func:`~ghostwriter.agent.context.strip_tags`), so that the text
+        stored, the text the divider shows and the text sent agree; trimmed, and cut at a paragraph
+        (:func:`~ghostwriter.agent.context.cut_at_paragraph`) to ``SUMMARY_CHARS``. A pass that ended at its token cap
+        is kept, cut the same way.
     """
-    text = done.text.strip()
+    text = strip_tags(done.text, (SUMMARY_TAG,)).strip()
     if done.stopped or not text:
         return None
     return cut_at_paragraph(text, SUMMARY_CHARS)

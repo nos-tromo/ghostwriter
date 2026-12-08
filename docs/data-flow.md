@@ -361,7 +361,8 @@ into the chat's summary (`agent/summary.py`, `AgentLoop._compact`): the draft re
 before the next. A pass that failed, wrote nothing or was stopped stores nothing, and the message goes on trimmed
 (`context_trimmed`); so it does where the question alone leaves no room, and no compaction is made. The newest earlier
 turn stays verbatim where it fits. The summary sits in the system message in a labelled block, cut to a quarter of the
-round's budget, with the block's own tags taken out of its text. The summariser is asked for exactly two sections,
+round's budget, with the block's own tags (any case, with attributes or text inside) taken out of its text before it is
+stored and again as it is sent. The summariser is asked for exactly two sections,
 each under a `## ` heading, with nothing before the first: the user's own requests, then a record. Only a summary of
 that shape (`summary_sections`) goes in the block whose first section binds like the user's messages, below the system
 rules, and whose second holds no instructions (`SUMMARY_BLOCK`); any other shape (a preface, one section, a third)

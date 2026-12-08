@@ -244,7 +244,10 @@ def cut_at_paragraph(text: str, limit: int) -> str:
 
 @functools.cache
 def _tags(names: tuple[str, ...]) -> re.Pattern[str]:
-    """Return the pattern of the opening and closing tags of some names, in any case and with white space inside.
+    """Return the pattern of the opening and closing tags of some names, in any case, with anything inside after them.
+
+    A name matches as a whole word, followed by anything up to the tag's end but another tag's bracket: white space,
+    attributes, trailing text, line breaks too.
 
     Args:
         names: The tags' names.
@@ -253,15 +256,15 @@ def _tags(names: tuple[str, ...]) -> re.Pattern[str]:
         The compiled pattern.
     """
     alternatives = "|".join(re.escape(name) for name in names)
-    return re.compile(rf"<\s*/?\s*(?:{alternatives})\s*>", re.IGNORECASE)
+    return re.compile(rf"<\s*/?\s*(?:{alternatives})\b[^<>]*>", re.IGNORECASE)
 
 
 def strip_tags(text: str, names: Sequence[str]) -> str:
     """Take every opening or closing tag of the given names out of a text, until none is left.
 
-    A tag is taken out in any case and with white space inside it (``< / Summary >``), and again and again until the
-    text stops changing, as taking one out may join the text around it into another (``</sum</summary>mary>``), of
-    the same name or of another.
+    A tag is taken out in any case, with white space inside it (``< / Summary >``) and with attributes or any text
+    after its name (``</summary x="y">``, ``</summary foo>``), and again and again until the text stops changing, as
+    taking one out may join the text around it into another (``</sum</summary>mary>``), of the same name or of another.
 
     Args:
         text: The text.
@@ -280,9 +283,9 @@ def with_summary(system: str, summary: str | None, *, limit: int | None = None) 
     """Return the system message's text: the system prompt, then the chat's summary in its block.
 
     The summary is model text, written from the chat's questions and answers, which may quote anything: every
-    ``<summary>`` or ``</summary>`` tag in it, in any case and with white space inside, is taken out first, again and
-    again until none is left (:func:`strip_tags`), so that nothing in it closes the block early and reads as system
-    text outside it. Its block follows from its shape, judged whole before any cut, so that every stored
+    ``<summary>`` or ``</summary>`` tag in it, in any case and with white space, attributes or text inside, is taken out
+    first, again and again until none is left (:func:`strip_tags`), so that nothing in it closes the block early and
+    reads as system text outside it. Its block follows from its shape, judged whole before any cut, so that every stored
     summary is judged the same way: only one of the two sections the summariser is asked for
     (:func:`~ghostwriter.agent.summary.summary_sections`) goes in :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK`,
     whose first section binds as the user's messages do; any other in
