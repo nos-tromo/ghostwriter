@@ -36,13 +36,20 @@ from ghostwriter.agent.summary import (
     summary_text,
     turn_record,
 )
-from ghostwriter.agent.tools import CUT_MARK
+from ghostwriter.agent.tools import CUT_MARK, compact
 
 FOLDER = "/workspace/" + "c" * 64
 #: The delimiters of the summariser's input, as a model or a document might write them: any case, white space inside.
 DELIMITER = re.compile(r"<\s*/?\s*(?:summary|conversation)\s*>", re.IGNORECASE)
 #: The labels a part of a turn's record starts with, at the start of its line.
 LABELS = ("User:", "Attached:", "Assistant:", "Tools used:", "Files made:")
+#: A summary so far at the most a pass's room assumes it holds.
+FULL_SUMMARY = "x" * SUMMARY_CHARS
+
+
+def _counted(text: str) -> int:
+    """Return a text's characters as a prompt counts them: in its compact JSON, quotes left out."""
+    return len(compact(text)) - 2
 
 
 def _turn(
@@ -166,15 +173,35 @@ def test_batches_fill_oldest_first_and_a_long_turn_goes_alone() -> None:
     long = _turn(9, question="Frage: " + "Lager " * limit, answer="Übersicht " * limit)
     batches = pass_batches([*small[:3], long, *small[3:]], budget=budget)
     assert batches == [(small[0], small[1]), (small[2],), (long,), (small[3], small[4])]
-    full = "x" * SUMMARY_CHARS
     for batch in batches:
-        previous = None if batch == (long,) else full
-        assert messages_tokens(summary_messages(previous, batch, limit=limit), None) <= budget
+        assert messages_tokens(summary_messages(FULL_SUMMARY, batch, limit=limit), None) <= budget
     # The next turn would not have fitted beside a pass's turns.
-    assert messages_tokens(summary_messages(full, small[:3], limit=limit), None) > budget
+    assert messages_tokens(summary_messages(FULL_SUMMARY, small[:3], limit=limit), None) > budget
     record = turn_record(long, limit=limit)
-    assert len(record) <= limit and record.count(CUT_MARK) == 2
+    assert _counted(record) <= limit and record.count(CUT_MARK) == 2
     assert pass_batches([], budget=budget) == []
+
+
+@pytest.mark.parametrize("line", ["Kiste", "Regal 7, Fach 3: 40 Stück."], ids=["5-characters", "26-characters"])
+def test_a_lone_turn_of_short_lines_fits_its_pass(line: str) -> None:
+    """A lone turn is cut by its size as the prompt counts it, so that its line breaks and indents fit the pass too."""
+    budget = PROMPT_TOKENS
+    limit = pass_room(budget) * CHARS_PER_TOKEN
+    turn = _turn(
+        1,
+        question="\n".join(["Bestand:", *[line] * (limit // len(line))]),
+        answer="\n".join(["Liste:", *[line] * (limit // len(line))]),
+    )
+    batches = pass_batches([turn], budget=budget)
+    assert batches == [(turn,)]
+    assert messages_tokens(summary_messages(FULL_SUMMARY, batches[0], limit=limit), None) <= budget
+    record = turn_record(turn, limit=limit)
+    assert _counted(record) <= limit and record.count(CUT_MARK) == 2 and _labelled(record)
+    # The question's lines are kept up to its cut, the mark on the last line kept, after its text.
+    question = record.split("\nAssistant: ", 1)[0]
+    last = question.rsplit("\n", 1)[1]
+    assert question.startswith(f"User: Bestand:\n  {line}\n  {line}")
+    assert last.startswith("  ") and last.endswith(CUT_MARK) and not last.removesuffix(CUT_MARK)[-1].isspace()
 
 
 def test_a_turn_record_names_files_and_tools_and_nothing_else() -> None:
@@ -237,7 +264,7 @@ def test_a_records_labels_cannot_be_forged() -> None:
 
 
 def test_a_long_turn_is_cut_with_a_mark() -> None:
-    """Over its limit, a record cuts its question to a quarter and its answer to the rest, each with a mark."""
+    """Over its limit as a prompt counts it, a record cuts its question to a quarter and its answer to the rest."""
     turn = _turn(
         1,
         question="Frage:\n" + "Bestand der Lager\n" * 400,
@@ -248,25 +275,25 @@ def test_a_long_turn_is_cut_with_a_mark() -> None:
     )
     limit = 2_000
     whole = turn_record(turn)
-    assert len(whole) > limit and CUT_MARK not in whole
+    assert _counted(whole) > len(whole) > limit and CUT_MARK not in whole
     record = turn_record(turn, limit=limit)
-    assert len(record) <= limit and record.count(CUT_MARK) == 2 and _labelled(record)
+    assert len(record) <= _counted(record) <= limit and record.count(CUT_MARK) == 2 and _labelled(record)
     question, rest = record.split("\nAttached: ", 1)
     assert question.startswith("User: Frage:\n  Bestand der Lager") and question.endswith(CUT_MARK)
-    assert len(question) <= len("User: ") + limit // 4
+    assert _counted(question) <= len("User: ") + limit // 4
     assert f"lager.csv ({FOLDER}/lager.csv)\nAssistant: Antwort:\n  Paletten im Lager 7" in rest
     assert rest.endswith(f"{CUT_MARK}\nTools used: run_python\nFiles made: summe.xlsx ({FOLDER}/out/summe.xlsx)")
     # A short question is kept whole, and the answer takes the rest.
     short = turn_record(_turn(2, question="Wie viel?", answer=turn.answer), limit=limit)
     assert short.startswith("User: Wie viel?\nAssistant: Antwort:") and short.count(CUT_MARK) == 1
-    assert limit - 2 * len(CUT_MARK) < len(short) <= limit
+    assert limit - 2 * len(CUT_MARK) < _counted(short) <= limit
     # A record within its limit is unchanged.
     plain = _turn(3)
-    assert turn_record(plain, limit=len(turn_record(plain))) == turn_record(plain)
+    assert turn_record(plain, limit=_counted(turn_record(plain))) == turn_record(plain)
     # Lists too long to leave room for the question and the answer: the whole record is cut, marked once.
     crowded = _turn(4, attached=[NamedFile(f"teil-{n:03d}.pdf", f"{FOLDER}/teil-{n:03d}.pdf") for n in range(60)])
     record = turn_record(crowded, limit=limit)
-    assert len(record) <= limit and record.count(CUT_MARK) == 1
+    assert _counted(record) <= limit and record.count(CUT_MARK) == 1
     assert record.startswith(f"User: {crowded.question}\nAttached: teil-000.pdf") and record.endswith(CUT_MARK)
 
 
@@ -331,3 +358,9 @@ def test_the_instruction_names_every_label_and_delimiter() -> None:
     """The instruction says how the input is laid out, which it must match, and how long the summary may be."""
     for word in (*LABELS, "<summary>", "</summary>", "<conversation>", "</conversation>", "900 words"):
         assert word in SUMMARISE
+
+
+def test_the_requests_are_carried_from_the_summary_so_far() -> None:
+    """The user's requests come from the User: parts and the first section of the summary so far, nowhere else."""
+    assert "from the User: parts and from the first section of the summary so far" in SUMMARISE
+    assert "never from the Assistant: parts" in SUMMARISE

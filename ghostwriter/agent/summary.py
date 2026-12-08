@@ -16,11 +16,12 @@ message and one user message: the summary so far between ``<summary>`` delimiter
 oldest first, between ``<conversation>`` delimiters. Both delimiters are taken out of the summary so far and of every
 record (:func:`~ghostwriter.agent.context.strip_tags`), so that each opens and closes once. :func:`pass_batches` fills
 the passes oldest first, each with as many turns as fit the room a pass leaves beside the instruction and a summary
-so far at ``SUMMARY_CHARS`` (:func:`pass_room`), counted as a prompt is, by its compact JSON; a turn too long for a
-pass goes alone, its record cut to the room in characters. A cut record's line breaks, which the JSON writes as two
-characters each, may take its pass a little over the room; a pass answers in ``SUMMARY_TOKENS``, below the
-``MAX_ANSWER_TOKENS`` a round without thinking keeps free, which leaves room for that. The text kept of a pass
-(:func:`summary_text`) is its output, trimmed, and cut at a paragraph to ``SUMMARY_CHARS``.
+so far at ``SUMMARY_CHARS`` (:func:`pass_room`), counted as a prompt is, by its compact JSON, where a line break is
+two characters; a turn too long for a pass goes alone, its record cut to the room counted the same way, so that it
+fits too. A summary so far is kept to ``SUMMARY_CHARS`` of its own characters, so its line breaks may take a pass
+over the room by as many characters, some tens of tokens for one of about 900 words; a pass answers in
+``SUMMARY_TOKENS``, below the ``MAX_ANSWER_TOKENS`` a round without thinking keeps free, which leaves room for that.
+The text kept of a pass (:func:`summary_text`) is its output, trimmed, and cut at a paragraph to ``SUMMARY_CHARS``.
 
 Nothing here logs: a summary, a question, an answer and a file's name never reach a log.
 """
@@ -149,7 +150,8 @@ def pass_batches(turns: Sequence[PastTurn], *, budget: int) -> list[tuple[PastTu
 
     Each pass holds as many turns, in order, as their records (:func:`turn_record`) and the blank lines between them
     fit :func:`pass_room`, in characters of their compact JSON. A turn whose record alone is over it goes alone, cut
-    to ``pass_room(budget) * CHARS_PER_TOKEN`` characters when :func:`summary_messages` is given that limit.
+    to ``pass_room(budget) * CHARS_PER_TOKEN`` characters, counted the same way, when :func:`summary_messages` is
+    given that limit: then it fits the room too.
 
     Args:
         turns: The turns to fold, oldest first.
@@ -230,22 +232,44 @@ def _part(label: str, text: str) -> str:
     return f"{label}: {text}" if text else f"{label}:"
 
 
-def _cut(text: str, limit: int) -> str:
-    """Cut a text to at most ``limit`` characters, ending in :data:`~ghostwriter.agent.tools.CUT_MARK`.
+def _fitting(text: str, limit: int) -> int:
+    """Return how long the longest start of a text is whose characters, as a prompt counts them, are within a limit.
 
     Args:
         text: The text.
-        limit: The most characters.
+        limit: The most characters, counted by :func:`_chars`.
 
     Returns:
-        ``text`` within ``limit``. Else its start, trailing white space and line breaks taken off so that the mark
+        The length of that start, in the text's own characters; 0 for a limit below 1.
+    """
+    low, high = 0, min(len(text), max(0, limit))
+    while low < high:
+        middle = (low + high + 1) // 2
+        if _chars(text[:middle]) <= limit:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def _cut(text: str, limit: int) -> str:
+    """Cut a text to at most ``limit`` characters as a prompt counts them, ending in the cut mark.
+
+    Args:
+        text: The text.
+        limit: The most characters, counted by :func:`_chars`: a line break two.
+
+    Returns:
+        ``text`` within ``limit``. Else its longest start that leaves room for
+        :data:`~ghostwriter.agent.tools.CUT_MARK`, trailing white space and line breaks taken off so that the mark
         stays on the last line kept, and the mark. A limit with no room for the mark cuts the text anywhere, unmarked.
     """
-    if len(text) <= limit:
+    if _chars(text) <= limit:
         return text
-    if limit < len(CUT_MARK):
-        return text[: max(0, limit)]
-    return text[: limit - len(CUT_MARK)].rstrip() + CUT_MARK
+    room = limit - _chars(CUT_MARK)
+    if room < 0:
+        return text[: _fitting(text, limit)]
+    return text[: _fitting(text, room)].rstrip() + CUT_MARK
 
 
 def _record(turn: PastTurn, question: str, answer: str) -> str:
@@ -282,7 +306,8 @@ def turn_record(turn: PastTurn, *, limit: int | None = None) -> str:
 
     Args:
         turn: The turn.
-        limit: The most characters of the record, the indents counted; ``None`` for no limit.
+        limit: The most characters of the record as a prompt counts them, in its compact JSON (a line break two, an
+            indent's spaces counted), so that it holds in the record's own characters too; ``None`` for no limit.
 
     Returns:
         ``User: <question>``, ``Attached: <name> (<path>); …``, ``Assistant: <answer>``, ``Tools used: <a>, <b>``
@@ -293,11 +318,12 @@ def turn_record(turn: PastTurn, *, limit: int | None = None) -> str:
     """
     question, answer = _indented(turn.question), _indented(turn.answer)
     record = _record(turn, question, answer)
-    if limit is not None and len(record) > limit:
-        room = limit - (len(record) - len(question) - len(answer))
-        asked = _cut(question, max(limit // 4, room - len(answer)))
-        record = _record(turn, asked, _cut(answer, room - len(asked)))
-        if len(record) > limit:
+    if limit is not None and _chars(record) > limit:
+        # Counted characters add up over a joined text, so the lists' lines and labels take what is left over.
+        room = limit - (_chars(record) - _chars(question) - _chars(answer))
+        asked = _cut(question, max(limit // 4, room - _chars(answer)))
+        record = _record(turn, asked, _cut(answer, room - _chars(asked)))
+        if _chars(record) > limit:
             record = _cut(record, limit)
     return strip_tags(record, _DELIMITERS)
 
@@ -308,8 +334,8 @@ def summary_messages(previous: str | None, batch: Sequence[PastTurn], *, limit: 
     Args:
         previous: The summary so far; ``None``, empty, white space or delimiters alone for none.
         batch: The turns the pass folds, oldest first.
-        limit: The most characters of each turn's record (:func:`turn_record`): ``pass_room(budget) *
-            CHARS_PER_TOKEN``, which only a turn that goes alone in its pass is over.
+        limit: The most characters of each turn's record as a prompt counts them (:func:`turn_record`):
+            ``pass_room(budget) * CHARS_PER_TOKEN``, which only a turn that goes alone in its pass is over.
 
     Returns:
         The instruction, :data:`~ghostwriter.agent.prompt.SUMMARISE`, as the system message; then a user message
