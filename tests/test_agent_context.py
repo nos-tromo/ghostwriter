@@ -26,6 +26,7 @@ from ghostwriter.agent.context import (
     FitReport,
     PastCall,
     PastTurn,
+    ReplayMode,
     _replayed,
     attachment_facts,
     base_tokens,
@@ -2224,6 +2225,36 @@ def test_a_bare_turn_sends_notes_for_its_pictures_and_is_raised_within_the_cap()
     bare = fit(SYSTEM, [], [older, newer], [_user("Weiter")], budget=tight, images=budget, report=report)
     assert len(refs(bare)) == 1 and [m["content"] for m in bare if m["role"] == "user"] == sent
     assert _tool_ids(bare) == [] and (report.replayed_turns, report.thinned_turns) == (2, 1)
+
+
+@pytest.mark.parametrize(
+    ("bare", "mode"),
+    [(False, "images"), (False, "notes"), (True, "images"), (True, "notes")],
+    ids=["whole-with-images", "whole-with-notes", "bare-with-images", "bare-with-notes"],
+)
+def test_a_turn_with_rounds_and_pictures_goes_in_the_richest_form_that_fits(bare: bool, mode: ReplayMode) -> None:
+    """Each of the four forms of a turn with both tool rounds and pictures is sent by a budget of exactly its size.
+
+    Richest first: whole with its images, whole with a note per picture, bare with its images, and bare with notes,
+    its base form. A budget that holds one form and no richer one sends that form: its rounds or none, its pictures as
+    images or as notes; a bare one is thinned.
+    """
+    pair = (_photo(1, "harbour-photo.jpg"), _photo(2, "kai.jpg"))
+    turn = PastTurn("Vergleiche die Fotos", ((_call("call_a", HISTORY_RESULT_CHARS),),), "Zwei Häfen.", False, pair)
+    images = ImageBudget(280, max_images=8)
+    replayed = _replayed(turn, bare=bare, mode=mode, images=images)
+    budget = messages_tokens([*SYSTEM_ONLY, *replayed, _user("Weiter")], images)
+    report = FitReport()
+    messages = fit(SYSTEM, [], [turn], [_user("Weiter")], budget=budget, images=images, report=report)
+    assert messages == [*SYSTEM_ONLY, *replayed, _user("Weiter")]
+    assert _tool_ids(messages) == ([] if bare else ["call_a"])
+    assert len(refs(messages)) == (2 if mode == "images" else 0)
+    question = messages[1]["content"]
+    if mode == "notes":
+        assert question == "\n".join(["Vergleiche die Fotos", *(NOT_RESENT.format(label=p.name) for p in pair)])
+    else:
+        assert question == [_text("Vergleiche die Fotos"), *attachment_parts(pair, fixed=280)]
+    assert (report.replayed_turns, report.thinned_turns, report.trimmed) == (1, int(bare), False)
 
 
 def test_without_an_image_budget_nothing_changes() -> None:
