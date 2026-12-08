@@ -999,6 +999,35 @@ def test_cut_at_paragraph_never_exceeds_its_limit(text: str, joint: str | None, 
         assert text[len(kept) :].startswith(joint) and (later == -1 or _counted(text[:later]) > room)
 
 
+#: Paragraphs of three short lines: a blank line is never more than a paragraph from the end of a room.
+PARAGRAPH_LINES = "\n\n".join("\n".join(f"Regal {p:02d}, Fach {k}: Paletten." for k in range(3)) for p in range(60))
+
+
+def test_a_cut_keeps_a_paragraph_near_the_end_of_its_room() -> None:
+    """A blank line in the last quarter of the room is where the cut falls, not a nearer line break after it."""
+    limit = 1_000
+    kept = cut_at_paragraph(PARAGRAPH_LINES, limit).removesuffix("\n" + CUT_MARK)
+    room = limit - _counted("\n" + CUT_MARK)
+    assert PARAGRAPH_LINES[len(kept) :].startswith("\n\n") and _counted(kept) >= 0.75 * room
+
+
+def test_a_cut_does_not_go_back_to_a_far_blank_line() -> None:
+    """With the only blank line early in the room, the cut falls at the last line break that fits.
+
+    A summary's record written as one list must not be lost to the blank line before its heading.
+    """
+    entries = "\n".join(f"- Lager {n} hat {n * 10} Paletten." for n in range(400))
+    text = f"## Wünsche\n- Antworte auf Deutsch.\n\n## Verlauf\n{entries}"
+    limit = 2_000
+    shortened = cut_at_paragraph(text, limit)
+    kept = shortened.removesuffix("\n" + CUT_MARK)
+    assert shortened.endswith("\n" + CUT_MARK) and _counted(shortened) <= limit
+    assert "## Verlauf" in kept and text[len(kept)] == "\n"
+    # The longest such prefix: the next line break ends a prefix over the room the mark leaves.
+    room = limit - _counted("\n" + CUT_MARK)
+    assert _counted(text[: text.find("\n", len(kept) + 1)]) > room
+
+
 #: A summary of many short lines in paragraphs of ten, far longer than ``SUMMARY_CHARS``: its line breaks count twice
 #: in a prompt.
 SHORT_LINES = TWO_SECTIONS + "".join(

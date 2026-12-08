@@ -55,7 +55,7 @@ They live in `ghostwriter/agent/limits.py`; the last rows name their own module.
 | `PROMPT_TOKENS` / `REASONING_PROMPT_TOKENS` | 34,000 / 26,000 at 40k | A round's prompt, tool schemas included: the context less the answer and the margin (`prompt_tokens`); `/api/config` serves the two budgets of the configured context, and a document is `too_long` against the first |
 | `MIN_PROMPT_TOKENS` / `MIN_CONTEXT_TOKENS` | 8,000 / 22,000 | The least a reasoning prompt may hold, and so the smallest context the backend starts with |
 | `CHARS_PER_TOKEN` | 3 | The estimate the budget is counted by: a round's prompt, the next-prompt estimate behind the context ring, and whether a measured document is `too_long` (its characters over this pass the prompt budget) |
-| `SUMMARY_TOKENS` / `SUMMARY_CHARS` | 2,000 / 6,000 | A summary call's `max_tokens`; the characters of its text kept, cut at a paragraph when longer (a call that ended at its cap is kept, cut the same way) |
+| `SUMMARY_TOKENS` / `SUMMARY_CHARS` | 2,000 / 6,000 | A summary call's `max_tokens`; the characters of its text kept, cut when longer at a paragraph near the end, else at a line (a call that ended at its cap is kept, cut the same way) |
 | `SUMMARY_BUDGET_SHARE` / `SUMMARY_TARGET` | 0.25 / 0.5 | The most of a round's budget the summary may take in the system message; the share of the room a compaction brings the summary and the turns after it, in base form, down to, so the next one comes many messages later |
 | `MAX_SUMMARY_PASSES` | 3 | Summary calls a message may make; turns left to fold go on at the next message, and this one goes on trimmed |
 | `MODEL_TIMEOUT_S` | 120 | Seconds each wait on the router may take, not the whole round |

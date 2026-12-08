@@ -118,6 +118,9 @@ _Form = tuple[bool, ReplayMode]
 #: The tag of the summary's block, which a summary's text may hold: taken out of the text, so that the block opens and
 #: closes only where :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK` does.
 SUMMARY_TAG: Final = "summary"
+#: How far back from the end of its room :func:`cut_at_paragraph` still cuts at a blank line, as a share of the room;
+#: farther back, the last line break is taken instead, so that a long list is not lost to an early paragraph's end.
+PARAGRAPH_REACH: Final = 0.25
 #: The most pages or slides without text an attachment's line lists.
 LISTED_PAGES: Final = 10
 #: What an Office attachment's line calls its format, by the name's suffix: the keys are
@@ -266,9 +269,9 @@ def cut_at_paragraph(text: str, limit: int) -> str:
 
     Returns:
         ``text`` when it is within ``limit``. Else its longest prefix that ends before a blank line (where a
-        paragraph ends), else before a line break, else anywhere, followed by a line with
-        :data:`~ghostwriter.agent.tools.CUT_MARK`: the whole at most ``limit`` characters. A limit that leaves no
-        room beside the mark cuts the text anywhere, unmarked.
+        paragraph ends) in the last :data:`PARAGRAPH_REACH` of the room the mark leaves, else before its last line
+        break, else anywhere, followed by a line with :data:`~ghostwriter.agent.tools.CUT_MARK`: the whole at most
+        ``limit`` characters. A limit that leaves no room beside the mark cuts the text anywhere, unmarked.
     """
     if prompt_chars(text) <= limit:
         return text
@@ -277,11 +280,15 @@ def cut_at_paragraph(text: str, limit: int) -> str:
     if room < 1:
         return text[: prompt_prefix(text, limit)]
     end = prompt_prefix(text, room)
-    for joint in ("\n\n", "\n"):
-        # A joint that starts by the end of the room: the text before it is within the room too.
-        found = text.rfind(joint, 1, end + len(joint))
-        if found > 0:
-            return text[:found] + mark
+    # A joint that starts by the end of the room: the text before it is within the room too.
+    paragraph = text.rfind("\n\n", 1, end + 2)
+    if paragraph > 0 and prompt_chars(text[:paragraph]) >= (1 - PARAGRAPH_REACH) * room:
+        return text[:paragraph] + mark
+    line = text.rfind("\n", 1, end + 1)
+    while line > 0 and text[line - 1] == "\n":  # the first of a run of line breaks: the text before ends there
+        line -= 1
+    if line > 0:
+        return text[:line] + mark
     return text[:end] + mark
 
 

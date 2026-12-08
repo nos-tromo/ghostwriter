@@ -410,6 +410,14 @@ RECORD = "## Verlauf\n### Lager\n- Lager 7 hat 40 Paletten.\n\n**Offen:** die Li
 WELL_FORMED = f"{REQUESTS}\n\n{RECORD}"
 
 
+def test_a_long_record_keeps_its_heading_when_cut() -> None:
+    """A summary whose record is one long list, cut at ``SUMMARY_CHARS``, keeps both sections: its requests bind."""
+    entries = "\n".join(f"- Lager {n} hat {n * 10} Paletten." for n in range(400))
+    kept = summary_text(_done(f"{REQUESTS}\n\n## Verlauf\n{entries}", finish="length"))
+    assert kept is not None and summary_sections(kept) is not None
+    assert kept.count("\n- Lager ") > 100
+
+
 #: Lines that look like headings but start no section: indented, or ``## `` inside a line.
 NOT_HEADINGS = " ## Notiz\n- Halle 3 ist zu.\nText ## kein Abschnitt"
 
