@@ -5,7 +5,10 @@ the tool schemas included. The system message carries the chat's summary, when i
 system prompt (:func:`with_summary`: in :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK` while it has the two
 sections asked for, else in :data:`~ghostwriter.agent.prompt.SUMMARY_RECORD_BLOCK`), cut at a paragraph to
 ``SUMMARY_BUDGET_SHARE`` of the round's budget, so that a smaller budget (a reasoning round, a lowered context)
-is never crowded out by it; it counts as part of that message. The current turn is always sent; while it alone
+is never crowded out by it, and to the room the system prompt, the tool schemas and the current turn leave, so that
+it never takes a request over the budget nor makes the current turn give way; one cut to nothing is left out, and
+neither cut is a notice. It counts as part of that message, its characters as a prompt counts them
+(:func:`prompt_chars`, a line break two). The current turn is always sent; while it alone
 is over budget, its oldest tool results are cleared, one at a time, and then, still over, its oldest calls'
 arguments are cut as a replayed call's are.
 
@@ -216,12 +219,48 @@ def estimate_tokens(value: str | Sequence[Mapping[str, Any]]) -> int:
     return math.ceil(len(text) / CHARS_PER_TOKEN)
 
 
-def cut_at_paragraph(text: str, limit: int) -> str:
-    """Cut a text to at most ``limit`` characters where a paragraph ends, marking the cut.
+def prompt_chars(text: str) -> int:
+    """Return a text's characters as a prompt counts them: in its compact JSON, quotes left out.
 
     Args:
         text: The text.
-        limit: The most characters.
+
+    Returns:
+        Its length once escaped: a line break, a tab, a quote or a backslash two characters, another control
+        character six. They add up over a joined text.
+    """
+    return len(compact(text)) - 2
+
+
+def prompt_prefix(text: str, limit: int) -> int:
+    """Return how long the longest start of a text is whose characters, as a prompt counts them, are within a limit.
+
+    Args:
+        text: The text.
+        limit: The most characters, counted by :func:`prompt_chars`.
+
+    Returns:
+        The length of that start, in the text's own characters; 0 for a limit below 1.
+    """
+    low, high = 0, min(len(text), max(0, limit))
+    while low < high:
+        middle = (low + high + 1) // 2
+        if prompt_chars(text[:middle]) <= limit:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def cut_at_paragraph(text: str, limit: int) -> str:
+    """Cut a text to at most ``limit`` characters as a prompt counts them, where a paragraph ends, marking the cut.
+
+    The characters are counted by :func:`prompt_chars`, as the budget counts them: a line break is two, so that a
+    text of many short lines is cut as short as its size in a prompt needs.
+
+    Args:
+        text: The text.
+        limit: The most characters, as a prompt counts them.
 
     Returns:
         ``text`` when it is within ``limit``. Else its longest prefix that ends before a blank line (where a
@@ -229,17 +268,19 @@ def cut_at_paragraph(text: str, limit: int) -> str:
         :data:`~ghostwriter.agent.tools.CUT_MARK`: the whole at most ``limit`` characters. A limit that leaves no
         room beside the mark cuts the text anywhere, unmarked.
     """
-    if len(text) <= limit:
+    if prompt_chars(text) <= limit:
         return text
     mark = "\n" + CUT_MARK
-    room = limit - len(mark)
+    room = limit - prompt_chars(mark)
     if room < 1:
-        return text[: max(0, limit)]
+        return text[: prompt_prefix(text, limit)]
+    end = prompt_prefix(text, room)
     for joint in ("\n\n", "\n"):
-        end = text.rfind(joint, 1, room + len(joint))
-        if end > 0:
-            return text[:end] + mark
-    return text[:room] + mark
+        # A joint that starts by the end of the room: the text before it is within the room too.
+        found = text.rfind(joint, 1, end + len(joint))
+        if found > 0:
+            return text[:found] + mark
+    return text[:end] + mark
 
 
 @functools.cache
@@ -279,7 +320,7 @@ def strip_tags(text: str, names: Sequence[str]) -> str:
     return text
 
 
-def with_summary(system: str, summary: str | None, *, limit: int | None = None) -> str:
+def with_summary(system: str, summary: str | None, *, limit: int | None = None, room: int | None = None) -> str:
     """Return the system message's text: the system prompt, then the chat's summary in its block.
 
     The summary is model text, written from the chat's questions and answers, which may quote anything: every
@@ -289,17 +330,20 @@ def with_summary(system: str, summary: str | None, *, limit: int | None = None) 
     summary is judged the same way: only one of the two sections the summariser is asked for
     (:func:`~ghostwriter.agent.summary.summary_sections`) goes in :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK`,
     whose first section binds as the user's messages do; any other in
-    :data:`~ghostwriter.agent.prompt.SUMMARY_RECORD_BLOCK`, a record alone. The text is sent as it is either way.
+    :data:`~ghostwriter.agent.prompt.SUMMARY_RECORD_BLOCK`, a record alone. The text is sent as it is either way, or cut
+    at a paragraph (:func:`cut_at_paragraph`) to the smaller of ``limit`` and what ``room`` leaves beside its block.
 
     Args:
         system: The system prompt.
         summary: The chat's summary; ``None``, empty, white space or delimiters alone for none.
-        limit: The most characters of the summary, which is cut at a paragraph (:func:`cut_at_paragraph`) when longer;
-            ``None`` to keep it whole.
+        limit: The most characters of the summary, as a prompt counts them (:func:`prompt_chars`); ``None`` for no
+            such limit.
+        room: The most characters, as a prompt counts them, the summary may add to the system message: its text, its
+            block and the blank line before it; ``None`` for no such bound.
 
     Returns:
-        ``system`` without a summary; else ``system``, a blank line and the summary's block holding the summary, its
-        delimiters taken out.
+        ``system`` without a summary, or when nothing of it is left once it is cut; else ``system``, a blank line and
+        the summary's block holding the summary, its delimiters taken out.
     """
     # The summary module reads this one's turns, so its shape is read here, once both are loaded.
     from ghostwriter.agent.summary import summary_sections
@@ -308,8 +352,13 @@ def with_summary(system: str, summary: str | None, *, limit: int | None = None) 
     if not text.strip():
         return system
     block = SUMMARY_BLOCK if summary_sections(text) is not None else SUMMARY_RECORD_BLOCK
-    if limit is not None:
-        text = cut_at_paragraph(text, limit)
+    limits = [] if limit is None else [limit]
+    if room is not None:
+        limits.append(room - prompt_chars("\n\n" + block.format(summary="")))
+    if limits:
+        text = cut_at_paragraph(text, min(limits))
+        if not text.removesuffix("\n" + CUT_MARK).strip():
+            return system
     return f"{system}\n\n{block.format(summary=text)}"
 
 
@@ -773,6 +822,18 @@ class _Size:
         text = math.ceil((2 + self.chars + chars + max(0, count - 1)) / CHARS_PER_TOKEN)
         return text + self.image_tokens + image_tokens
 
+    def left(self, budget: int) -> int:
+        """Return the characters that may still go into the messages counted, within a budget.
+
+        Args:
+            budget: The tokens the messages counted may take.
+
+        Returns:
+            The most characters, as a prompt counts them, that one of the messages may grow by while
+            :meth:`tokens` stays within ``budget``; below 0 when it is over already.
+        """
+        return (budget - self.image_tokens) * CHARS_PER_TOKEN - (2 + self.chars + max(0, self.count - 1))
+
     def fits(self, piece: "_Piece", *, budget: int, cap: int | None, instead: "_Piece | None" = None) -> bool:
         """Tell whether messages fit beside those counted, in place of others counted.
 
@@ -980,7 +1041,9 @@ def fit(
         view: Whether the round offers ``view_file``; without it no note names the tool.
         report: Filled with the earlier turns there were, those replayed and those thinned; ``None`` for none.
         summary: The chat's summary, which the system message carries after the system prompt
-            (:func:`with_summary`), cut at a paragraph to ``SUMMARY_BUDGET_SHARE`` of the budget; ``None`` for none.
+            (:func:`with_summary`), cut at a paragraph to the smaller of ``SUMMARY_BUDGET_SHARE`` of the budget and
+            the room the system prompt, the tool schemas and the current turn, as given, leave; left out when nothing
+            of it fits. ``None`` for none.
 
     Returns:
         The system message, the earlier turns that fit, and the current turn, in order; their
@@ -992,9 +1055,16 @@ def fit(
     if images is None and refs(current):
         raise ValueError("the current turn holds images, but fit was given no image budget")
     fixed = estimate_tokens(tools) if tools else 0
-    head = with_summary(system, summary, limit=int(budget * SUMMARY_BUDGET_SHARE) * CHARS_PER_TOKEN)
-    kept: list[dict[str, Any]] = [{"role": "system", "content": head}, *(_copied(m) for m in current)]
+    kept: list[dict[str, Any]] = [{"role": "system", "content": system}, *(_copied(m) for m in current)]
     size = _Size(kept, images)
+    # The summary takes a quarter of the budget at most, and never more than the system prompt, the tools and the
+    # current turn leave: it never takes a request over the budget, nor makes the current turn give way.
+    share = int(budget * SUMMARY_BUDGET_SHARE) * CHARS_PER_TOKEN
+    head = with_summary(system, summary, limit=share, room=size.left(budget - fixed))
+    if head != system:
+        summarised = {"role": "system", "content": head}
+        size.chars += len(compact(summarised)) - len(compact(kept[0]))
+        kept[0] = summarised
 
     def over() -> bool:
         return size.tokens() + fixed > budget or (images is not None and size.images > images.max_images)

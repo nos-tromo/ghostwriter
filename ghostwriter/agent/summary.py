@@ -18,11 +18,10 @@ record (:func:`~ghostwriter.agent.context.strip_tags`), so that each opens and c
 the passes oldest first, each with as many turns as fit the room a pass leaves beside the instruction and a summary
 so far at ``SUMMARY_CHARS`` (:func:`pass_room`), counted as a prompt is, by its compact JSON, where a line break is
 two characters; a turn too long for a pass goes alone, its record cut to the room counted the same way, so that it
-fits too. A summary so far is kept to ``SUMMARY_CHARS`` of its own characters, so its line breaks may take a pass
-over the room by as many characters, some tens of tokens for one of about 900 words; a pass answers in
-``SUMMARY_TOKENS``, below the ``MAX_ANSWER_TOKENS`` a round without thinking keeps free, which leaves room for that.
-The text kept of a pass (:func:`summary_text`) is its output, the summary block's tags taken out, trimmed, and cut at
-a paragraph to ``SUMMARY_CHARS``.
+fits too. A summary so far is kept to ``SUMMARY_CHARS`` characters counted the same way, so that a pass keeps within
+its budget. The text kept of a pass (:func:`summary_text`) is its output, the summary block's tags taken out,
+trimmed, and cut at a paragraph to ``SUMMARY_CHARS`` characters as a prompt counts them
+(:func:`~ghostwriter.agent.context.prompt_chars`), the count :func:`summary_cap_tokens` is a bound of.
 
 Nothing here logs: a summary, a question, an answer and a file's name never reach a log.
 """
@@ -38,15 +37,16 @@ from ghostwriter.agent.context import (
     PastTurn,
     base_tokens,
     cut_at_paragraph,
-    estimate_tokens,
     messages_tokens,
+    prompt_chars,
+    prompt_prefix,
     strip_tags,
 )
 from ghostwriter.agent.images import ImageBudget
 from ghostwriter.agent.limits import CHARS_PER_TOKEN, SUMMARY_BUDGET_SHARE, SUMMARY_CHARS, SUMMARY_TARGET
 from ghostwriter.agent.prompt import SUMMARISE, SUMMARY_BLOCK, SUMMARY_RECORD_BLOCK
 from ghostwriter.agent.stream import RoundDone
-from ghostwriter.agent.tools import CUT_MARK, compact
+from ghostwriter.agent.tools import CUT_MARK
 
 #: The tag that delimits a pass's turns in its user message.
 CONVERSATION_TAG: Final = "conversation"
@@ -75,19 +75,24 @@ class FoldPlan:
 
 
 def summary_cap_tokens(budget: int) -> int:
-    """Return the most tokens the summary's block may take of a round's system message.
+    """Return the most tokens the summary may add to a round's system message.
+
+    A true upper bound: the summary is kept, and cut in a round, by its characters as a prompt counts them
+    (:func:`~ghostwriter.agent.context.prompt_chars`, a line break two), and its block and the blank line before it
+    are counted the same way.
 
     Args:
         budget: The round's budget, in tokens.
 
     Returns:
-        The tokens of the larger of :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK` and
+        The tokens of a blank line and the larger of :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK` and
         :data:`~ghostwriter.agent.prompt.SUMMARY_RECORD_BLOCK`, whichever the summary's shape picks, holding a
         summary of ``SUMMARY_CHARS`` characters, or of ``SUMMARY_BUDGET_SHARE`` of the budget when that is fewer, as
-        ``fit`` cuts it.
+        ``fit`` cuts it; counted as a prompt counts them.
     """
     chars = min(SUMMARY_CHARS, int(budget * SUMMARY_BUDGET_SHARE) * CHARS_PER_TOKEN)
-    return max(estimate_tokens(block.format(summary="x" * chars)) for block in (SUMMARY_BLOCK, SUMMARY_RECORD_BLOCK))
+    frame = max(prompt_chars("\n\n" + block.format(summary="")) for block in (SUMMARY_BLOCK, SUMMARY_RECORD_BLOCK))
+    return math.ceil((frame + chars) / CHARS_PER_TOKEN)
 
 
 def fold_plan(*, room: int, budget: int, past: Sequence[PastTurn], images: ImageBudget | None) -> FoldPlan:
@@ -124,18 +129,6 @@ def fold_plan(*, room: int, budget: int, past: Sequence[PastTurn], images: Image
     return FoldPlan(len(past) - 1, False)
 
 
-def _chars(text: str) -> int:
-    """Return a text's characters as a prompt counts them: in its compact JSON, quotes left out.
-
-    Args:
-        text: The text.
-
-    Returns:
-        Its length once escaped, a line break two characters.
-    """
-    return len(compact(text)) - 2
-
-
 def pass_room(budget: int) -> int:
     """Return the tokens a pass's records may take.
 
@@ -166,12 +159,12 @@ def pass_batches(turns: Sequence[PastTurn], *, budget: int) -> list[tuple[PastTu
         The passes' turns, in order; none without turns.
     """
     room = pass_room(budget)
-    between = _chars(_BETWEEN)
+    between = prompt_chars(_BETWEEN)
     batches: list[tuple[PastTurn, ...]] = []
     batch: list[PastTurn] = []
     chars = 0
     for turn in turns:
-        size = _chars(turn_record(turn))
+        size = prompt_chars(turn_record(turn))
         if batch and math.ceil((chars + between + size) / CHARS_PER_TOKEN) > room:
             batches.append(tuple(batch))
             batch.clear()
@@ -237,44 +230,24 @@ def _part(label: str, text: str) -> str:
     return f"{label}: {text}" if text else f"{label}:"
 
 
-def _fitting(text: str, limit: int) -> int:
-    """Return how long the longest start of a text is whose characters, as a prompt counts them, are within a limit.
-
-    Args:
-        text: The text.
-        limit: The most characters, counted by :func:`_chars`.
-
-    Returns:
-        The length of that start, in the text's own characters; 0 for a limit below 1.
-    """
-    low, high = 0, min(len(text), max(0, limit))
-    while low < high:
-        middle = (low + high + 1) // 2
-        if _chars(text[:middle]) <= limit:
-            low = middle
-        else:
-            high = middle - 1
-    return low
-
-
 def _cut(text: str, limit: int) -> str:
     """Cut a text to at most ``limit`` characters as a prompt counts them, ending in the cut mark.
 
     Args:
         text: The text.
-        limit: The most characters, counted by :func:`_chars`: a line break two.
+        limit: The most characters, counted by :func:`~ghostwriter.agent.context.prompt_chars`: a line break two.
 
     Returns:
         ``text`` within ``limit``. Else its longest start that leaves room for
         :data:`~ghostwriter.agent.tools.CUT_MARK`, trailing white space and line breaks taken off so that the mark
         stays on the last line kept, and the mark. A limit with no room for the mark cuts the text anywhere, unmarked.
     """
-    if _chars(text) <= limit:
+    if prompt_chars(text) <= limit:
         return text
-    room = limit - _chars(CUT_MARK)
+    room = limit - prompt_chars(CUT_MARK)
     if room < 0:
-        return text[: _fitting(text, limit)]
-    return text[: _fitting(text, room)].rstrip() + CUT_MARK
+        return text[: prompt_prefix(text, limit)]
+    return text[: prompt_prefix(text, room)].rstrip() + CUT_MARK
 
 
 def _record(turn: PastTurn, question: str, answer: str) -> str:
@@ -323,12 +296,12 @@ def turn_record(turn: PastTurn, *, limit: int | None = None) -> str:
     """
     question, answer = _indented(turn.question), _indented(turn.answer)
     record = _record(turn, question, answer)
-    if limit is not None and _chars(record) > limit:
+    if limit is not None and prompt_chars(record) > limit:
         # Counted characters add up over a joined text, so the lists' lines and labels take what is left over.
-        room = limit - (_chars(record) - _chars(question) - _chars(answer))
-        asked = _cut(question, max(limit // 4, room - _chars(answer)))
-        record = _record(turn, asked, _cut(answer, room - _chars(asked)))
-        if _chars(record) > limit:
+        room = limit - (prompt_chars(record) - prompt_chars(question) - prompt_chars(answer))
+        asked = _cut(question, max(limit // 4, room - prompt_chars(answer)))
+        record = _record(turn, asked, _cut(answer, room - prompt_chars(asked)))
+        if prompt_chars(record) > limit:
             record = _cut(record, limit)
     return strip_tags(record, _DELIMITERS)
 
@@ -345,8 +318,8 @@ def summary_messages(previous: str | None, batch: Sequence[PastTurn], *, limit: 
     Returns:
         The instruction, :data:`~ghostwriter.agent.prompt.SUMMARISE`, as the system message; then a user message
         holding the summary so far between ``<summary>`` and ``</summary>`` when there is one, its delimiters taken
-        out, trimmed and cut at a paragraph to ``SUMMARY_CHARS``, and then the turns' records in order, a blank line
-        between two, between ``<conversation>`` and ``</conversation>``.
+        out, trimmed and cut at a paragraph to ``SUMMARY_CHARS`` as a prompt counts them, and then the turns' records
+        in order, a blank line between two, between ``<conversation>`` and ``</conversation>``.
     """
     parts: list[str] = []
     summary = strip_tags(previous or "", _DELIMITERS).strip()
@@ -390,8 +363,8 @@ def summary_text(done: RoundDone) -> str | None:
         ``None`` when the pass was stopped, or wrote nothing but white space and the block's tags. Else its text, the
         tags of the block it is sent in taken out (:func:`~ghostwriter.agent.context.strip_tags`), so that the text
         stored, the text the divider shows and the text sent agree; trimmed, and cut at a paragraph
-        (:func:`~ghostwriter.agent.context.cut_at_paragraph`) to ``SUMMARY_CHARS``. A pass that ended at its token cap
-        is kept, cut the same way.
+        (:func:`~ghostwriter.agent.context.cut_at_paragraph`) to ``SUMMARY_CHARS`` as a prompt counts them, a line
+        break two. A pass that ended at its token cap is kept, cut the same way.
     """
     text = strip_tags(done.text, (SUMMARY_TAG,)).strip()
     if done.stopped or not text:

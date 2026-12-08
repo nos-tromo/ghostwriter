@@ -63,6 +63,7 @@ from ghostwriter.agent.limits import (
     INLINE_IMAGE_BYTES,
     PROMPT_TOKENS,
     REASONING_PROMPT_TOKENS,
+    SUMMARY_CHARS,
     TOOL_RESULT_CHARS,
 )
 from ghostwriter.agent.notices import SentFile
@@ -78,6 +79,8 @@ from ghostwriter.agent.prompt import (
     VISION,
     system_prompt,
 )
+from ghostwriter.agent.stream import RoundDone
+from ghostwriter.agent.summary import summary_cap_tokens, summary_text
 from ghostwriter.agent.tools import (
     CUT_END_HINT,
     CUT_HINT,
@@ -903,23 +906,85 @@ PARAGRAPHS = "\n\n".join(f"Absatz {n:02d}: Lager und Paletten." for n in range(6
 LINES = "\n".join(f"Zeile {n:02d}: Lager und Paletten." for n in range(60))
 
 
+def _counted(text: str) -> int:
+    """Return a text's characters as a prompt counts them: in its compact JSON, quotes left out."""
+    return len(compact(text)) - 2
+
+
 @pytest.mark.parametrize("limit", [10, 100, 1_000])
 @pytest.mark.parametrize(
     ("text", "joint"), [(PARAGRAPHS, "\n\n"), (LINES, "\n"), ("Wort " * 400, None)], ids=["paragraphs", "lines", "none"]
 )
 def test_cut_at_paragraph_never_exceeds_its_limit(text: str, joint: str | None, limit: int) -> None:
-    """A text over its limit ends at its last paragraph or line that fits, else anywhere, then a mark."""
-    assert cut_at_paragraph(text, len(text)) == text
+    """A text over its limit, counted as a prompt counts it, ends at its last paragraph or line that fits, then a mark.
+
+    A line break counts two characters, as in the compact JSON the budget is counted by.
+    """
+    assert cut_at_paragraph(text, _counted(text)) == text
     shortened = cut_at_paragraph(text, limit)
-    assert len(shortened) <= limit and shortened.endswith("\n" + CUT_MARK)
+    assert _counted(shortened) <= limit and shortened.endswith("\n" + CUT_MARK)
     kept = shortened.removesuffix("\n" + CUT_MARK)
     assert text.startswith(kept) and kept
     if joint is None or limit == 10:
-        assert len(shortened) == limit
+        assert _counted(shortened) == limit
     else:
-        # The longest such prefix: no later joint starts within the room the mark leaves.
-        room = limit - len("\n" + CUT_MARK)
-        assert text[len(kept) :].startswith(joint) and joint not in text[len(kept) + 1 : room + len(joint)]
+        # The longest such prefix: the next joint ends a prefix over the room the mark leaves.
+        room = limit - _counted("\n" + CUT_MARK)
+        later = text.find(joint, len(kept) + 1)
+        assert text[len(kept) :].startswith(joint) and (later == -1 or _counted(text[:later]) > room)
+
+
+#: A summary of many short lines in paragraphs of ten, far longer than ``SUMMARY_CHARS``: its line breaks count twice
+#: in a prompt.
+SHORT_LINES = TWO_SECTIONS + "".join(
+    f"\n\n### Regal {n}\n" + "\n".join(f"- Kiste {k}" for k in range(10)) for n in range(200)
+)
+
+
+def test_a_summary_of_short_lines_stays_within_its_cap() -> None:
+    """Kept, and cut in a round, a summary is cut by its characters as a prompt counts them: within the cap.
+
+    What the summary adds to the system message, its block and the blank line before it included, is never more than
+    ``summary_cap_tokens``, at the default budget and at a small one, whose quarter cuts it shorter.
+    """
+    kept = summary_text(RoundDone(SHORT_LINES, [], "length", "served-model", 900, 2_000, False))
+    assert kept is not None and SHORT_LINES.startswith(kept.removesuffix("\n" + CUT_MARK))
+    # Its line breaks count: as many characters again as there are of them, more than 500.
+    assert _counted(kept) <= SUMMARY_CHARS and _counted(kept) - len(kept) > 500
+    plain = messages_tokens(SYSTEM_ONLY, None)
+    sent = messages_tokens([{"role": "system", "content": with_summary(SYSTEM, kept)}], None)
+    assert sent - plain <= summary_cap_tokens(PROMPT_TOKENS)
+    small = 4_000
+    head = fit(SYSTEM, [], [], [_user("Weiter")], budget=small, summary=kept)[0]
+    assert head["content"].endswith(f"\n{CUT_MARK}\n</summary>")
+    assert messages_tokens([head], None) - plain <= summary_cap_tokens(small)
+
+
+def test_a_summary_never_takes_a_request_over_its_budget() -> None:
+    """Where the system prompt, the tools and the current turn leave less room than the summary, it is cut to that room.
+
+    The summary keeps its head, cut at a paragraph; with no room for its block at all it is left out. Neither cut is
+    a notice, and the request stays within the budget either way.
+    """
+    summary = TWO_SECTIONS + "\n\n" + PARAGRAPHS
+    budget = 8_000
+    fixed = estimate_tokens(TOOLS)
+    plain = messages_tokens([*SYSTEM_ONLY, _user("")], None) + fixed
+    # The question leaves about 400 tokens: less than the summary and than a quarter of the budget.
+    current = [_user("Frage: " + "Bestand " * ((budget - plain - 400) * CHARS_PER_TOKEN // 8))]
+    room = budget - messages_tokens([*SYSTEM_ONLY, *current], None) - fixed
+    assert 300 < room < estimate_tokens(summary) < budget // 4
+    messages = fit(SYSTEM, TOOLS, [_past_turn(user="Alt", answer="Ja.")], current, budget=budget, summary=summary)
+    assert messages_tokens(messages, None) + fixed <= budget
+    assert messages[1:] == current
+    part = messages[0]["content"].split("<summary>\n", 1)[1].removesuffix("\n</summary>")
+    head = part.removesuffix("\n" + CUT_MARK)
+    assert part.startswith(TWO_SECTIONS + "\n\nAbsatz 00") and part != head
+    assert summary.startswith(head) and summary[len(head) :].startswith("\n\n")
+    # Room for less than the block's frame: no summary, and still within the budget.
+    crowded = [_user(current[0]["content"] + "Bestand " * (room * CHARS_PER_TOKEN // 8 - 5))]
+    messages = fit(SYSTEM, TOOLS, [], crowded, budget=budget, summary=summary)
+    assert messages == [*SYSTEM_ONLY, *crowded] and messages_tokens(messages, None) + fixed <= budget
 
 
 def test_the_next_prompt_counts_every_turn_in_its_base_form_the_tools_and_the_summary() -> None:

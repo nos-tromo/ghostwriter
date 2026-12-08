@@ -76,7 +76,7 @@ TURN_THREADS: Final = 16
 # The chat's summary.
 #: A summary call's ``max_tokens``.
 SUMMARY_TOKENS: Final = 2_000
-#: Characters of a summary kept; a longer one is cut at a paragraph.
+#: Characters of a summary kept, as a prompt counts them (a line break two); a longer one is cut at a paragraph.
 SUMMARY_CHARS: Final = 6_000
 #: The share of a round's budget the summary may take in its system message; a longer one is cut at a paragraph.
 SUMMARY_BUDGET_SHARE: Final = 0.25

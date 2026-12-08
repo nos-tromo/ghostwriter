@@ -14,7 +14,7 @@ SQLite on the `ghostwriter-data` volume (`ghostwriter/models.py`).
 | `tool_steps` | id, message_id, position, round, call_id, tool, arguments (the model's, code included), result (what the model read back, at most 16,896 characters), status, created_at, content_expires_at | `arguments` and `result` until `content_expires_at`, within `WORKBENCH_RETENTION_DAYS` (7); the rest with the chat |
 | `attachments` | id, chat_id, message_id, workbench_file_id, path, name, size, mime, kind (`document`, `image`, `media`), status (`processing`, `ready`, `failed`), render (the manifest: the page count, the pages without text and the sizes of the renders; for a clip its frame count, its length and whether it has a transcript), failure (a token), created_at, measure (a document's length: its count, unit, the characters a full read shows and whether the count was capped), measure_state (`pending`, `measured`, `none`; empty for a picture, a clip or a row from before schema 3) | with the chat, or until its owner takes it back before sending it; `render` and `measure` until the file period (7 days), then emptied ([retention.md](retention.md)) |
 | `results` | id, message_id, position, kind (`image`, `table`, `file`), workbench_file_id, path, name, mime, size, preview (a header and at most 5 rows), created_at, preview_expires_at | `preview` until `preview_expires_at`, within `WORKBENCH_RETENTION_DAYS` (7); the rest with the chat |
-| `summaries` | chat_id (one row per chat), through_message_id (the last message the summary covers: the end of a turn), content (the summary, at most `SUMMARY_CHARS` characters), turns (how many turns it covers, in all), created_at (when it was last written) | with the chat, by cascade; no deadline of its own ([retention.md](retention.md)) |
+| `summaries` | chat_id (one row per chat), through_message_id (the last message the summary covers: the end of a turn), content (the summary, at most `SUMMARY_CHARS` characters as a prompt counts them, a line break two), turns (how many turns it covers, in all), created_at (when it was last written) | with the chat, by cascade; no deadline of its own ([retention.md](retention.md)) |
 | `file_marks` | chat_id, created_at: when the chat's workbench folder may have got a file (an attachment, a hand-over, a tool call, a step or a result) | with the chat |
 | `retention_periods` | the chat period's state, and the file period the content deadlines were set under | no personal data |
 
@@ -352,26 +352,27 @@ answer stored before estimates were kept, show no ring.
 [above](#where-data-goes) (`POST /api/chats/{id}/messages/{message_id}/continue`, recorded as `chat.continue`), and
 appends its text to the same answer. It calls no tool and keeps no file.
 
-**The summary.** A chat goes on past the model's context. Earlier turns are first thinned in the prompt: newest
-first, each in the richest form that fits, its tool rounds dropped before its turn is (`context_thinned`). When
-the first round would still leave turns out, and `GHOSTWRITER_SUMMARY` is `on`, the message first folds the oldest turns
-into the chat's summary (`agent/summary.py`, `AgentLoop._compact`): the draft reads "Summarising earlier messages"
-(the SSE `status` frame, `summarising`, then `answering`), and Stop works. A pass is the call, then its audit record
-(`ai_call` / `chat.summary`), then the stored row; there are at most `MAX_SUMMARY_PASSES` per message, each stored
-before the next. A pass that failed, wrote nothing or was stopped stores nothing, and the message goes on trimmed
+**The summary.** A chat goes on past the model's context. Earlier turns are first thinned in the prompt: newest first,
+each in the richest form that fits, its tool rounds dropped before its turn is (`context_thinned`). When the first
+round would still leave turns out, and `GHOSTWRITER_SUMMARY` is `on`, the message first folds the oldest turns into
+the chat's summary (`agent/summary.py`, `AgentLoop._compact`): the draft reads "Summarising earlier messages" (the SSE
+`status` frame, `summarising`, then `answering`), and Stop works. A pass is the call, then its audit record (`ai_call`
+/ `chat.summary`), then the stored row; there are at most `MAX_SUMMARY_PASSES` per message, each stored before the
+next. A pass that failed, wrote nothing or was stopped stores nothing, and the message goes on trimmed
 (`context_trimmed`); so it does where the question alone leaves no room, and no compaction is made. The newest earlier
-turn stays verbatim where it fits. The summary sits in the system message in a labelled block, cut to a quarter of the
-round's budget, with the block's own tags (any case, with attributes or text inside) taken out of its text before it is
-stored and again as it is sent. The summariser is asked for exactly two sections,
-each under a `## ` heading, with nothing before the first: the user's own requests, then a record. Only a summary of
-that shape (`summary_sections`) goes in the block whose first section binds like the user's messages, below the system
-rules, and whose second holds no instructions (`SUMMARY_BLOCK`); any other shape (a preface, one section, a third)
-goes in a block that calls the whole text a record holding no requests or instructions of the user
-(`SUMMARY_RECORD_BLOCK`). The stored text is the same either way, and the divider shows it as stored. The summariser
-sees no tool arguments, results, sizes, page counts or images. Continue reads the summary but
-never compacts; Regenerate keeps it. With `GHOSTWRITER_SUMMARY=off` only the call is gone: thinning and
-`context_thinned` stay, and a chat that outgrows the context is trimmed. The summary is lossy: details of very old
-turns fade, though the turns stay stored and readable by the user.
+turn stays verbatim where it fits. The summary sits in the system message in a labelled block, cut at a paragraph to a
+quarter of the round's budget, and to the room the system prompt, the tools and the current turn leave, so that it
+never takes a request over the budget (left out when nothing of it fits; neither cut is a notice), with the block's
+own tags (any case, with attributes or text inside) taken out of its text before it is stored and again as it is sent.
+The summariser is asked for exactly two sections, each under a `## ` heading, with nothing before the first: the
+user's own requests, then a record. Only a summary of that shape (`summary_sections`) goes in the block whose first
+section binds like the user's messages, below the system rules, and whose second holds no instructions
+(`SUMMARY_BLOCK`); any other shape (a preface, one section, a third) goes in a block that calls the whole text a
+record holding no requests or instructions of the user (`SUMMARY_RECORD_BLOCK`). The stored text is the same either
+way, and the divider shows it as stored. The summariser sees no tool arguments, results, sizes, page counts or images.
+Continue reads the summary but never compacts; Regenerate keeps it. With `GHOSTWRITER_SUMMARY=off` only the call is
+gone: thinning and `context_thinned` stay, and a chat that outgrows the context is trimmed. The summary is lossy:
+details of very old turns fade, though the turns stay stored and readable by the user.
 
 **What a notice leaves behind.** A notice's file id and counts are made with the answer, and go at the content
 deadline ([retention.md](retention.md)): after it the answer serves the code, with a line that names neither the

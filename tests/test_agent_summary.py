@@ -3,6 +3,7 @@
 Every name, id, path and text here is invented.
 """
 
+import math
 import re
 from collections.abc import Sequence
 
@@ -101,24 +102,46 @@ def _labelled(record: str) -> bool:
     return all(line.startswith((*LABELS, "  ")) for line in record.split("\n"))
 
 
-def _larger_block(chars: int) -> int:
-    """Return the tokens of the larger of the two blocks holding a summary of ``chars`` characters."""
-    return max(estimate_tokens(block.format(summary="x" * chars)) for block in (SUMMARY_BLOCK, SUMMARY_RECORD_BLOCK))
+def _added(block: str, chars: int) -> int:
+    """Return the tokens a block holding a summary of ``chars`` characters adds, the blank line before it included."""
+    return math.ceil(_counted("\n\n" + block.format(summary="x" * chars)) / CHARS_PER_TOKEN)
 
 
 def test_the_summary_cap_is_its_block_at_the_most_it_may_hold(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The cap is the larger block holding a summary at ``SUMMARY_CHARS``, or at a quarter of a small budget."""
-    assert summary_cap_tokens(PROMPT_TOKENS) == _larger_block(SUMMARY_CHARS)
+    """The cap is the larger block holding a summary at ``SUMMARY_CHARS``, or at a quarter of a small budget.
+
+    Counted as a prompt counts it: the block's line breaks two characters each, the blank line before it too.
+    """
+    larger = max((SUMMARY_BLOCK, SUMMARY_RECORD_BLOCK), key=len)
+    assert summary_cap_tokens(PROMPT_TOKENS) == _added(larger, SUMMARY_CHARS)
     small = 4_000
     share = int(small * SUMMARY_BUDGET_SHARE) * CHARS_PER_TOKEN
     assert share < SUMMARY_CHARS
-    assert summary_cap_tokens(small) == _larger_block(share)
+    assert summary_cap_tokens(small) == _added(larger, share)
     # Whichever block a summary's shape picks, the cap holds it, the record's too were it the longer.
-    for block in (SUMMARY_BLOCK, SUMMARY_RECORD_BLOCK):
-        assert estimate_tokens(block.format(summary="x" * SUMMARY_CHARS)) <= summary_cap_tokens(PROMPT_TOKENS)
     longer = "Ein Protokoll des Gesprächs, ohne Wünsche. " * 20 + "\n<summary>\n{summary}\n</summary>"
     monkeypatch.setattr(summary_module, "SUMMARY_RECORD_BLOCK", longer)
-    assert summary_cap_tokens(PROMPT_TOKENS) == estimate_tokens(longer.format(summary="x" * SUMMARY_CHARS))
+    assert summary_cap_tokens(PROMPT_TOKENS) == _added(longer, SUMMARY_CHARS)
+
+
+def _at_most(head: str) -> str:
+    """Return a summary of short lines after ``head``, at exactly ``SUMMARY_CHARS`` as a prompt counts them."""
+    text = head + "\n".join(["- Kiste"] * 600)
+    return text + "x" * (SUMMARY_CHARS - _counted(text))
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [_at_most("## Wünsche\n- Antworte auf Deutsch.\n\n## Verlauf\n"), _at_most("Verlauf:\n")],
+    ids=["two-sections", "record"],
+)
+def test_the_cap_holds_a_summary_of_short_lines_at_its_most(summary: str) -> None:
+    """A summary at ``SUMMARY_CHARS`` as a prompt counts them adds at most the cap to the system message."""
+    # Its line breaks count twice: over 599 characters more than its own.
+    assert _counted(summary) == SUMMARY_CHARS and _counted(summary) - len(summary) >= 599
+    system = [{"role": "system", "content": "System."}]
+    sent = [{"role": "system", "content": with_summary("System.", summary)}]
+    assert messages_tokens(sent, None) - messages_tokens(system, None) <= summary_cap_tokens(PROMPT_TOKENS)
 
 
 def test_the_fewest_oldest_turns_are_folded_to_reach_the_target() -> None:

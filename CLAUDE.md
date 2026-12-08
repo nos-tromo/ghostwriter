@@ -236,7 +236,8 @@ the sweep. Never add workers or replicas.
    replaying earlier turns newest first in two passes: each in its base form
    (question and answer, no tool rounds) while it fits, then each raised to the
    richest form that still fits. The chat's summary, if any, goes into the
-   system message in a labelled block, cut to a quarter of the budget: the
+   system message in a labelled block, cut to a quarter of the budget and to
+   the room the system prompt, the tools and the current turn leave: the
    binding `SUMMARY_BLOCK` (its first section, the user's requests, followed as
    their messages are) only for the two-section shape `SUMMARISE` asks for
    (`summary.summary_sections`: two `## ` headings, nothing before the first),
