@@ -222,8 +222,9 @@ def with_summary(system: str, summary: str | None, *, limit: int | None = None) 
     """Return the system message's text: the system prompt, then the chat's summary in its block.
 
     The summary is model text, written from the chat's questions and answers, which may quote anything: every
-    ``<summary>`` or ``</summary>`` tag in it, in any case and with white space inside, is taken out first, so that
-    nothing in it closes the block early and reads as system text outside it.
+    ``<summary>`` or ``</summary>`` tag in it, in any case and with white space inside, is taken out first, again and
+    again until none is left (taking one out may join the text around it into another), so that nothing in it closes
+    the block early and reads as system text outside it.
 
     Args:
         system: The system prompt.
@@ -235,7 +236,9 @@ def with_summary(system: str, summary: str | None, *, limit: int | None = None) 
         ``system`` without a summary; else ``system``, a blank line and
         :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK` holding the summary, its delimiters taken out.
     """
-    text = "" if summary is None else _SUMMARY_TAG.sub("", summary)
+    text = "" if summary is None else summary
+    while (stripped := _SUMMARY_TAG.sub("", text)) != text:
+        text = stripped
     if not text.strip():
         return system
     if limit is not None:
