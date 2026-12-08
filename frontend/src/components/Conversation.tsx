@@ -1,4 +1,4 @@
-import { useState, type DragEvent, type ReactNode } from 'react'
+import { Fragment, useState, type DragEvent, type ReactNode } from 'react'
 import { EmptyState, Spinner } from '@infra/ui'
 import { ApiError } from '../api/client'
 import type { AppConfig, ErrorFrame, MessageOut } from '../api/types'
@@ -9,6 +9,7 @@ import type { Strings } from '../i18n'
 import { useT } from '../i18n/LanguageContext'
 import { DraftView, MessageView, PendingUser } from './MessageView'
 import { RequestError } from './RequestError'
+import { SummaryDivider } from './SummaryDivider'
 
 const ERROR_KEYS: Record<ErrorFrame['code'], keyof Strings> = {
   model: 'error.model',
@@ -100,6 +101,7 @@ export function Conversation({
     // its place in both, before `start` names it above.
     if (stream.pendingUser === null && messages.at(-1)?.role === 'assistant') messages = messages.slice(0, -1)
   }
+  const summary = chat.data?.summary ?? null
   const last = messages.at(-1)
   const lastAnswer = !stream.streaming && last?.role === 'assistant' ? last.id : null
   const failure: StreamFailure | null = stream.draft?.error
@@ -138,14 +140,16 @@ export function Conversation({
           {chat.isError && <RequestError error={chat.error} className="text-sm text-danger" />}
           {empty && <EmptyState>{t(config.attachments ? 'chat.empty' : 'chat.empty_text_only')}</EmptyState>}
           {messages.map((message) => (
-            <MessageView
-              key={message.id}
-              chatId={chatId}
-              message={message}
-              fileDays={fileDays}
-              onRegenerate={message.id === lastAnswer ? () => void stream.regenerate(reasoning) : undefined}
-              onContinue={message.id === lastAnswer && isCut(message) ? () => void stream.continueAnswer(message) : undefined}
-            />
+            <Fragment key={message.id}>
+              <MessageView
+                chatId={chatId}
+                message={message}
+                fileDays={fileDays}
+                onRegenerate={message.id === lastAnswer ? () => void stream.regenerate(reasoning) : undefined}
+                onContinue={message.id === lastAnswer && isCut(message) ? () => void stream.continueAnswer(message) : undefined}
+              />
+              {summary && message.id === summary.through && <SummaryDivider summary={summary} />}
+            </Fragment>
           ))}
           {stream.pendingUser !== null && <PendingUser chatId={chatId} message={stream.pendingUser} />}
           {stream.draft && <DraftView chatId={chatId} draft={stream.draft} fileDays={fileDays} />}
