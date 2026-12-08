@@ -2,7 +2,8 @@
 
 The budget is counted as characters of the messages' compact JSON over ``CHARS_PER_TOKEN``,
 the tool schemas included. The system message carries the chat's summary, when it has one, after the
-system prompt (:func:`with_summary`, :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK`), cut at a paragraph to
+system prompt (:func:`with_summary`: in :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK` while it has the two
+sections asked for, else in :data:`~ghostwriter.agent.prompt.SUMMARY_RECORD_BLOCK`), cut at a paragraph to
 ``SUMMARY_BUDGET_SHARE`` of the round's budget, so that a smaller budget (a reasoning round, a lowered context)
 is never crowded out by it; it counts as part of that message. The current turn is always sent; while it alone
 is over budget, its oldest tool results are cleared, one at a time, and then, still over, its oldest calls'
@@ -99,7 +100,7 @@ from ghostwriter.agent.limits import (
     PROMPT_TOKENS,
     SUMMARY_BUDGET_SHARE,
 )
-from ghostwriter.agent.prompt import CONTINUE, SUMMARY_BLOCK
+from ghostwriter.agent.prompt import CONTINUE, SUMMARY_BLOCK, SUMMARY_RECORD_BLOCK
 from ghostwriter.agent.tools import CUT_MARK, compact, cut, echoed_arguments, parse_arguments
 from ghostwriter.schemas import AttachmentOut
 from ghostwriter.upload import media_kind
@@ -281,7 +282,11 @@ def with_summary(system: str, summary: str | None, *, limit: int | None = None) 
     The summary is model text, written from the chat's questions and answers, which may quote anything: every
     ``<summary>`` or ``</summary>`` tag in it, in any case and with white space inside, is taken out first, again and
     again until none is left (:func:`strip_tags`), so that nothing in it closes the block early and reads as system
-    text outside it.
+    text outside it. Its block follows from its shape, judged whole before any cut, so that every stored
+    summary is judged the same way: only one of the two sections the summariser is asked for
+    (:func:`~ghostwriter.agent.summary.summary_sections`) goes in :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK`,
+    whose first section binds as the user's messages do; any other in
+    :data:`~ghostwriter.agent.prompt.SUMMARY_RECORD_BLOCK`, a record alone. The text is sent as it is either way.
 
     Args:
         system: The system prompt.
@@ -290,15 +295,19 @@ def with_summary(system: str, summary: str | None, *, limit: int | None = None) 
             ``None`` to keep it whole.
 
     Returns:
-        ``system`` without a summary; else ``system``, a blank line and
-        :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK` holding the summary, its delimiters taken out.
+        ``system`` without a summary; else ``system``, a blank line and the summary's block holding the summary, its
+        delimiters taken out.
     """
+    # The summary module reads this one's turns, so its shape is read here, once both are loaded.
+    from ghostwriter.agent.summary import summary_sections
+
     text = strip_tags("" if summary is None else summary, (SUMMARY_TAG,))
     if not text.strip():
         return system
+    block = SUMMARY_BLOCK if summary_sections(text) is not None else SUMMARY_RECORD_BLOCK
     if limit is not None:
         text = cut_at_paragraph(text, limit)
-    return f"{system}\n\n{SUMMARY_BLOCK.format(summary=text)}"
+    return f"{system}\n\n{block.format(summary=text)}"
 
 
 def user_content(

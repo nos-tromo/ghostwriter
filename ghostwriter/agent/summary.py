@@ -43,7 +43,7 @@ from ghostwriter.agent.context import (
 )
 from ghostwriter.agent.images import ImageBudget
 from ghostwriter.agent.limits import CHARS_PER_TOKEN, SUMMARY_BUDGET_SHARE, SUMMARY_CHARS, SUMMARY_TARGET
-from ghostwriter.agent.prompt import SUMMARISE, SUMMARY_BLOCK
+from ghostwriter.agent.prompt import SUMMARISE, SUMMARY_BLOCK, SUMMARY_RECORD_BLOCK
 from ghostwriter.agent.stream import RoundDone
 from ghostwriter.agent.tools import CUT_MARK, compact
 
@@ -55,6 +55,8 @@ _DELIMITERS: Final = (SUMMARY_TAG, CONVERSATION_TAG)
 INDENT: Final = "  "
 #: What stands between two records in a pass's user message: a blank line, which no record holds.
 _BETWEEN: Final = "\n\n"
+#: What starts the heading of a summary's section, at the start of its line: a level-two Markdown heading.
+SECTION: Final = "## "
 
 
 @dataclass(frozen=True)
@@ -78,11 +80,13 @@ def summary_cap_tokens(budget: int) -> int:
         budget: The round's budget, in tokens.
 
     Returns:
-        The tokens of :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK` holding a summary of ``SUMMARY_CHARS``
-        characters, or of ``SUMMARY_BUDGET_SHARE`` of the budget when that is fewer, as ``fit`` cuts it.
+        The tokens of the larger of :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK` and
+        :data:`~ghostwriter.agent.prompt.SUMMARY_RECORD_BLOCK`, whichever the summary's shape picks, holding a
+        summary of ``SUMMARY_CHARS`` characters, or of ``SUMMARY_BUDGET_SHARE`` of the budget when that is fewer, as
+        ``fit`` cuts it.
     """
     chars = min(SUMMARY_CHARS, int(budget * SUMMARY_BUDGET_SHARE) * CHARS_PER_TOKEN)
-    return estimate_tokens(SUMMARY_BLOCK.format(summary="x" * chars))
+    return max(estimate_tokens(block.format(summary="x" * chars)) for block in (SUMMARY_BLOCK, SUMMARY_RECORD_BLOCK))
 
 
 def fold_plan(*, room: int, budget: int, past: Sequence[PastTurn], images: ImageBudget | None) -> FoldPlan:
@@ -350,6 +354,29 @@ def summary_messages(previous: str | None, batch: Sequence[PastTurn], *, limit: 
     records = _BETWEEN.join(turn_record(turn, limit=limit) for turn in batch)
     parts.append(f"<conversation>\n{records}\n</conversation>")
     return [{"role": "system", "content": SUMMARISE}, {"role": "user", "content": "\n\n".join(parts)}]
+
+
+def summary_sections(text: str) -> tuple[str, str] | None:
+    """Split a summary into the two sections :data:`~ghostwriter.agent.prompt.SUMMARISE` asks for.
+
+    The text, trimmed, must start with a line beginning :data:`SECTION` and hold exactly two such lines; a line is any
+    that :meth:`str.splitlines` breaks at, and only one that starts with ``## `` counts: a ``###`` heading or a
+    deeper one, and an indented one, belong to their section. The block the summary is sent in follows from this
+    (:func:`~ghostwriter.agent.context.with_summary`): only this shape has a first section that binds.
+
+    Args:
+        text: The summary's text.
+
+    Returns:
+        The user's requests and the record, each from its heading on, its lines joined by line breaks and trimmed;
+        ``None`` for any other shape: a text before the first heading, one heading, three or more, or none.
+    """
+    lines = text.strip().splitlines()
+    headings = [number for number, line in enumerate(lines) if line.startswith(SECTION)]
+    if len(headings) != 2 or headings[0] != 0:
+        return None
+    second = headings[1]
+    return "\n".join(lines[:second]).strip(), "\n".join(lines[second:]).strip()
 
 
 def summary_text(done: RoundDone) -> str | None:

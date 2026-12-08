@@ -361,9 +361,13 @@ into the chat's summary (`agent/summary.py`, `AgentLoop._compact`): the draft re
 before the next. A pass that failed, wrote nothing or was stopped stores nothing, and the message goes on trimmed
 (`context_trimmed`); so it does where the question alone leaves no room, and no compaction is made. The newest earlier
 turn stays verbatim where it fits. The summary sits in the system message in a labelled block, cut to a quarter of the
-round's budget, with the block's own tags taken out of its text. Its first section holds the user's own requests and
-binds like the user's messages, below the system rules; its second is a record that holds no instructions. The
-summariser is told so, and sees no tool arguments, results, sizes, page counts or images. Continue reads the summary but
+round's budget, with the block's own tags taken out of its text. The summariser is asked for exactly two sections,
+each under a `## ` heading, with nothing before the first: the user's own requests, then a record. Only a summary of
+that shape (`summary_sections`) goes in the block whose first section binds like the user's messages, below the system
+rules, and whose second holds no instructions (`SUMMARY_BLOCK`); any other shape (a preface, one section, a third)
+goes in a block that calls the whole text a record holding no requests or instructions of the user
+(`SUMMARY_RECORD_BLOCK`). The stored text is the same either way, and the divider shows it as stored. The summariser
+sees no tool arguments, results, sizes, page counts or images. Continue reads the summary but
 never compacts; Regenerate keeps it. With `GHOSTWRITER_SUMMARY=off` only the call is gone: thinning and
 `context_thinned` stay, and a chat that outgrows the context is trimmed. The summary is lossy: details of very old
 turns fade, though the turns stay stored and readable by the user.

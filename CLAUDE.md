@@ -236,8 +236,12 @@ the sweep. Never add workers or replicas.
    replaying earlier turns newest first in two passes: each in its base form
    (question and answer, no tool rounds) while it fits, then each raised to the
    richest form that still fits. The chat's summary, if any, goes into the
-   system message in the labelled `SUMMARY_BLOCK`, cut to a quarter of the
-   budget; the turns it covers are not read (`ChatStore.past_turns`). Before
+   system message in a labelled block, cut to a quarter of the budget: the
+   binding `SUMMARY_BLOCK` (its first section, the user's requests, followed as
+   their messages are) only for the two-section shape `SUMMARISE` asks for
+   (`summary.summary_sections`: two `## ` headings, nothing before the first),
+   else `SUMMARY_RECORD_BLOCK`, a record alone. The turns it covers are not
+   read (`ChatStore.past_turns`). Before
    the first round `AgentLoop._compact` fits the question alone dry. When
    earlier turns would be left out and `GHOSTWRITER_SUMMARY` is on, it folds
    the oldest into the summary in at most `MAX_SUMMARY_PASSES` passes: each is
