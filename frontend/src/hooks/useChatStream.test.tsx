@@ -569,9 +569,12 @@ describe('a status frame', () => {
     await screen.findByText('Summarising earlier messages…', { selector: 'span' })
     sse.push('status', { state: 'something_new' })
     sse.push('status', null)
-    sse.push('token', { text: 'Fertig' })
-    await screen.findByText('Fertig')
-    expect(screen.queryByText('Summarising earlier messages…', { selector: 'span' })).not.toBeInTheDocument()
+    sse.push('status', {})
+    // A frame that follows is read after them, so the line is checked once they have been applied.
+    sse.push('notice', { code: 'images_dropped' })
+    await screen.findByText(IMAGES_DROPPED)
+    expect(screen.getByText('Summarising earlier messages…', { selector: 'span' })).toBeInTheDocument()
+    expect(screen.queryByText('Working on an answer…', { selector: 'span' })).not.toBeInTheDocument()
   })
 
   it('keeps context_thinned off the lines under the answer', async () => {
