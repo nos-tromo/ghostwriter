@@ -28,7 +28,8 @@ at the last turn it folds; then ``answering``, however the passes ended. A pass 
 stopped or could not be stored stores nothing and ends the passes: the message goes on trimmed and told, and a stop
 ends it as a stop before the first round does. A record that cannot be written ends the turn. The wall starts again
 once the passes have ended, so that it bounds the tools alone. The first fold plan in the process that cannot meet
-its target logs a warning naming ``GHOSTWRITER_CONTEXT_TOKENS``. The turns folded are only ever before the question,
+its target logs a warning naming ``GHOSTWRITER_CONTEXT_TOKENS``, and the first pass in the process that ends empty,
+neither stopped nor failed, a warning with its number alone. The turns folded are only ever before the question,
 so the anchor is never the answer being written, and Regenerate, which replaces only that answer, keeps the summary.
 
 The user is told, as a notice, what limited the answer (:class:`~ghostwriter.agent.notices.NoticeEvent`),
@@ -768,6 +769,8 @@ class AgentLoop:
         self._media = media
         # Whether a fold plan has missed its target yet: the process logs that once.
         self._warned = False
+        # Whether a summary pass has ended empty yet, neither stopped nor failed: the process logs that once too.
+        self._warned_empty = False
 
     def run(self, turn: Turn, audit: TurnAudit, *, outcome: TurnOutcome | None = None) -> Iterator[TurnEvent]:
         """Answer a message, or go on with its answer for a continued turn.
@@ -1056,7 +1059,9 @@ class AgentLoop:
         at the last turn it folds, so that the next pass and the rounds read the turns after it. A pass that failed,
         that wrote nothing or that was stopped, or one that could not be stored, stores nothing and ends the passes:
         the message goes on trimmed, or as stopped. A record that cannot be written ends the turn. The first plan in
-        the process that cannot meet its target is logged, naming ``GHOSTWRITER_CONTEXT_TOKENS``.
+        the process that cannot meet its target is logged, naming ``GHOSTWRITER_CONTEXT_TOKENS``; so is the first
+        pass in the process that ends empty, neither stopped nor failed (a model that thinks however it is asked),
+        by its number alone.
 
         Args:
             turn: The message.
@@ -1109,6 +1114,15 @@ class AgentLoop:
                 done = self._summary_pass(turn, audit, request, batch, pass_no=pass_no, limit=limit, headers=headers)
                 text = None if done is None else summary_text(done)
                 if text is None:
+                    # Ended empty, neither stopped nor failed: a model that thinks however it is asked would cost a
+                    # silent call per message, so the first such pass in the process says so, by its number alone.
+                    if done is not None and not done.stopped and not self._warned_empty:
+                        self._warned_empty = True
+                        logger.warning(
+                            "Summary pass {} wrote nothing; the message goes on trimmed. A model that thinks however "
+                            "it is asked writes no summary; later empty passes are not logged.",
+                            pass_no,
+                        )
                     break
                 try:
                     self._store.set_summary(

@@ -2519,6 +2519,7 @@ def test_a_failed_summary_falls_back_to_the_trim(loop_env: LoopEnv, loguru_caplo
     assert re.fullmatch(r"summary:1:\d+:error", loop_env.audit.log[0]) and loop_env.audit.log[1:] == ["model:1:ok"]
     assert loop_env.audit.passes == [None]
     assert "APIConnectionError" in loguru_caplog.text and "Größe" not in loguru_caplog.text
+    assert EMPTY_PASS not in loguru_caplog.text
 
 
 def test_an_empty_summary_is_not_stored_and_the_chat_is_trimmed(loop_env: LoopEnv) -> None:
@@ -2530,6 +2531,36 @@ def test_an_empty_summary_is_not_stored_and_the_chat_is_trimmed(loop_env: LoopEn
     assert events == [*OPENED, NoticeEvent("context_trimmed"), TokenEvent("Summe: 42")]
     assert loop_env.store.summary(CHAT) is None
     assert re.fullmatch(r"summary:1:\d+:ok", loop_env.audit.log[0]) and loop_env.audit.log[1:] == ["model:1:ok"]
+
+
+#: What the log says of a pass that ended empty, neither stopped nor failed.
+EMPTY_PASS = "wrote nothing"
+
+
+def test_an_empty_summary_is_logged_once(loop_env: LoopEnv, loguru_caplog: pytest.LogCaptureFixture) -> None:
+    """A pass that ends empty says so once per process, by its number alone: two such passes, one warning.
+
+    A summariser that thinks however it is asked would otherwise cost a silent call per message.
+    """
+    _summaries_on(loop_env)
+    loop_env.loop = loop_env._loop(loop_env.settings, loop_env.workbench)
+    _chat_of(loop_env, 14)
+    thought: Round = [reasoning_chunk("Ich fasse zusammen."), usage_chunk(30_000, 900, "served-model")]
+    trimmed = [*OPENED, NoticeEvent("context_trimmed")]
+    assert loop_env.run(thought, [text_chunk("Summe: 42")]) == [*trimmed, TokenEvent("Summe: 42")]
+    assert loop_env.run(thought, [text_chunk("Summe: 43")], content="Und weiter?") == [
+        *trimmed,
+        TokenEvent("Summe: 43"),
+    ]
+    assert len(loop_env.fake.calls) == 4 and loop_env.store.summary(CHAT) is None
+    warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
+    empty = [warning for warning in warnings if EMPTY_PASS in warning]
+    assert empty == [
+        "Summary pass 1 wrote nothing; the message goes on trimmed. A model that thinks however it is asked "
+        "writes no summary; later empty passes are not logged."
+    ]
+    for absent in ("Größe", "Übersicht", "Ich fasse", "Summe"):
+        assert absent not in loguru_caplog.text
 
 
 def test_a_summary_that_cannot_be_stored_falls_back_to_the_trim(
@@ -2550,8 +2581,13 @@ def test_a_summary_that_cannot_be_stored_falls_back_to_the_trim(
     assert "RuntimeError" in loguru_caplog.text and "synthetic" not in loguru_caplog.text
 
 
-def test_a_stop_during_the_summary_stores_nothing_and_starts_no_round(loop_env: LoopEnv) -> None:
-    """A stop in the summary's call ends the turn as a stop before the first token: no summary, no round."""
+def test_a_stop_during_the_summary_stores_nothing_and_starts_no_round(
+    loop_env: LoopEnv, loguru_caplog: pytest.LogCaptureFixture
+) -> None:
+    """A stop in the summary's call ends the turn as a stop before the first token: no summary, no round.
+
+    A stopped pass is no empty one: nothing is logged of it.
+    """
     _summaries_on(loop_env)
     _chat_of(loop_env, 14)
 
@@ -2560,7 +2596,7 @@ def test_a_stop_during_the_summary_stores_nothing_and_starts_no_round(loop_env: 
         return usage_chunk(30_000, 40, "served-model")
 
     events = loop_env.run([text_chunk(SUMMARY), finish_chunk("length"), stop], [text_chunk("nie")])
-    assert events == OPENED
+    assert events == OPENED and EMPTY_PASS not in loguru_caplog.text
     assert len(loop_env.fake.calls) == 1 and loop_env.store.summary(CHAT) is None
     stopped = loop_env.audit.passes[0]
     assert stopped is not None and stopped.stopped
