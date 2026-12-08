@@ -885,7 +885,7 @@ class AgentLoop:
         seen = self._seen(turn)
         # The turns are read as the answer being continued read them, and as the next message will: a picture's line
         # says whether the turn sees. Only the round goes blind: it sends no image and offers no tool.
-        turns = self._store.answered_turns(turn.chat_id, turn.assistant_message_id, seen=seen.sees)
+        turns, files_expired = self._store.answered_turns(turn.chat_id, turn.assistant_message_id, seen=seen.sees)
         earlier, this = turns[:-1], turns[-1]
         message.base = this.answer
         stored = self._store.answer_notices(turn.assistant_message_id)
@@ -894,7 +894,7 @@ class AgentLoop:
             turn,
             seen,
             past=earlier,
-            expired=any(replayed.expired for replayed in turns),
+            expired=files_expired,
             budget=prompt_tokens(settings.context_tokens, reasoning=False),
         )
         sight = _Sight(sees=False, budget=None, known={})

@@ -222,14 +222,33 @@ def _columns(engine: Engine, table: str) -> set[tuple[str, str, bool]]:
     return {(c["name"], str(c["type"]), c["nullable"]) for c in inspect(engine).get_columns(table)}
 
 
+def _foreign_keys(engine: Engine, table: str) -> list[tuple[str, tuple[str, ...], tuple[str, ...], str | None]]:
+    """Read a table's foreign keys: target, columns, target columns and ``ON DELETE``, sorted."""
+    return sorted(
+        (
+            fk["referred_table"],
+            tuple(fk["constrained_columns"]),
+            tuple(fk["referred_columns"]),
+            fk["options"].get("ondelete"),
+        )
+        for fk in inspect(engine).get_foreign_keys(table)
+    )
+
+
 def test_a_fresh_file_has_the_same_columns_and_checks_as_a_migrated_one(tmp_path: Path) -> None:
     """The model's schema and the migrations agree on what a message and an attachment hold and refuse."""
     engine = make_engine(str(tmp_path / "a.sqlite3"))
     init_db(engine)
     migrated = _version_2_file(tmp_path / "b.sqlite3")
     init_db(migrated)
-    for table in ("messages", "attachments"):
+    for table in ("messages", "attachments", "summaries"):
         assert _columns(engine, table) == _columns(migrated, table)
+    # Only summaries: the hand-written version-2 tables use inline REFERENCES, whose ON DELETE reflection drops.
+    assert _foreign_keys(engine, "summaries") == _foreign_keys(migrated, "summaries")
+    assert _foreign_keys(engine, "summaries") == [
+        ("chats", ("chat_id",), ("id",), "CASCADE"),
+        ("messages", ("through_message_id",), ("id",), "CASCADE"),
+    ]
     columns = {column["name"] for column in inspect(engine).get_columns("attachments")}
     assert {"kind", "status", "render", "failure", "measure", "measure_state"} <= columns
     columns = {column["name"] for column in inspect(engine).get_columns("messages")}

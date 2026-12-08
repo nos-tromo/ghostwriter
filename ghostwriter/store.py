@@ -1921,7 +1921,7 @@ class ChatStore:
                 unanswered()
             return [turn for turn, end in turns if end > anchor], any(turn.expired for turn, _ in turns)
 
-    def answered_turns(self, chat_id: str, answer_id: str, *, seen: bool = False) -> list[PastTurn]:
+    def answered_turns(self, chat_id: str, answer_id: str, *, seen: bool = False) -> tuple[list[PastTurn], bool]:
         """Return the turns of a chat through one of its answers, for that answer's continuation.
 
         Each is read as :meth:`past_turns` reads it. The message just before the answer must be its question:
@@ -1934,7 +1934,9 @@ class ChatStore:
             seen: Whether the turn sees images, which a picture's line says; a continuation's own round does not.
 
         Returns:
-            The turns, oldest first, the last the answer's own: its question, its live tool contents, its text.
+            The turns after the summary's anchor, oldest first, the last the answer's own: its question, its live
+            tool contents, its text; and whether any earlier turn's files or tool contents have expired, as
+            :meth:`past_turns` says it of the whole chat.
 
         Raises:
             LookupError: If the chat has no such answer, or the message just before it is no question.
@@ -1957,8 +1959,7 @@ class ChatStore:
             )
         if position is None or before != "user":
             raise LookupError("the chat has no such answer to a question")
-        turns, _ = self.past_turns(chat_id, before_position=position + 1, seen=seen)
-        return turns
+        return self.past_turns(chat_id, before_position=position + 1, seen=seen)
 
     @staticmethod
     def _summary_out(s: Session, chat_id: str) -> SummaryOut | None:

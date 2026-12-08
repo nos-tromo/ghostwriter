@@ -1458,8 +1458,32 @@ def test_answered_turns_honour_the_summary(store: ChatStore) -> None:
     chat = store.create_chat("user-a")
     ids = _turns(store, chat.id, 3)
     store.set_summary(chat.id, through=ids[0][1], content="Erste Runde.", turns=1)
-    turns = store.answered_turns(chat.id, ids[2][1])
-    assert [t.question for t in turns] == ["Frage 2", "Frage 3"]
+    turns, expired = store.answered_turns(chat.id, ids[2][1])
+    assert [t.question for t in turns] == ["Frage 2", "Frage 3"] and expired is False
+
+
+def test_answered_turns_keep_the_chat_wide_expired_flag(store: ChatStore, clock: Clock) -> None:
+    """Continue is told of a file a summarised turn lost, as the answer's own prompt was."""
+    chat = store.create_chat("user-a")
+    attachment = _attach(store, chat.id)
+    store.add_user_message("user-a", chat.id, "Frage 1", [attachment.id])
+    first = store.start_assistant_message(chat.id)
+    store.finish_assistant_message(first, "Antwort 1")
+    ids = _turns(store, chat.id, 1)
+    store.set_summary(chat.id, through=first, content="Eine Tabelle.", turns=1)
+    clock.now = T0 + 8 * DAY
+    turns, expired = store.answered_turns(chat.id, ids[0][1])
+    assert [t.question for t in turns] == ["Frage 1"] and not turns[0].expired
+    assert expired is True
+
+
+def test_deleting_the_anchored_message_deletes_the_summary(store: ChatStore) -> None:
+    """The summary goes with the message it is anchored at."""
+    chat = store.create_chat("user-a")
+    ids = _turns(store, chat.id, 2)
+    store.set_summary(chat.id, through=ids[1][1], content="Zwei Runden.", turns=2)
+    store.drop_message(ids[1][1])
+    assert store.summary(chat.id) is None
 
 
 def test_deleting_the_chat_deletes_its_summary(store: ChatStore, engine: Engine) -> None:
