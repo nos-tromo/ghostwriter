@@ -158,6 +158,19 @@ def test_vision_is_on_or_off() -> None:
         load_settings({**ENV, "GHOSTWRITER_VISION": "maybe"})
 
 
+def test_summaries_are_on_unless_set_off() -> None:
+    """Summaries are on when unset, and ``on`` or ``off`` in any case."""
+    assert load_settings(ENV).summary is True
+    assert load_settings({**ENV, "GHOSTWRITER_SUMMARY": "on"}).summary is True
+    assert load_settings({**ENV, "GHOSTWRITER_SUMMARY": "OFF"}).summary is False
+
+
+def test_a_summary_setting_other_than_on_or_off_stops_startup() -> None:
+    """Any other value stops startup with a message that names the setting."""
+    with pytest.raises(ValueError, match=r"GHOSTWRITER_SUMMARY must be on or off\."):
+        load_settings({**ENV, "GHOSTWRITER_SUMMARY": "maybe"})
+
+
 def test_max_images_is_a_whole_number_from_1_to_32() -> None:
     """The image cap is read as given from 1 to 32; anything else stops startup."""
     assert load_settings({**ENV, "GHOSTWRITER_MAX_IMAGES": "4"}).max_images == 4
