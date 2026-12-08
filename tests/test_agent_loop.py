@@ -1196,8 +1196,8 @@ def test_a_finished_turn_matches_what_the_loop_stored(loop_env: LoopEnv) -> None
     assert len(stored[-1].rounds) == 1
 
 
-def test_a_picture_is_counted_when_the_turn_saw(loop_env: LoopEnv) -> None:
-    """A turn that saw its picture estimates the next prompt with the picture, at its cost."""
+def test_a_picture_counts_as_its_note_when_the_turn_saw(loop_env: LoopEnv) -> None:
+    """A turn that saw its picture estimates the next prompt with the picture's note, as its base form sends it."""
     loop_env.settings = dataclasses.replace(loop_env.settings, image_tokens=280)
     loop_env.run([text_chunk("Ein Hafen.")], content="Was zeigt das Bild?", vision=True, attach=[_photo()])
     images = ImageBudget(280, loop_env.settings.max_images)
@@ -1205,7 +1205,8 @@ def test_a_picture_is_counted_when_the_turn_saw(loop_env: LoopEnv) -> None:
     assert _stored_estimate(loop_env) == counted
     past, _ = loop_env.store.past_turns(CHAT, before_position=10**6, seen=True)
     call = loop_env.fake.calls[-1]
-    assert counted >= next_prompt_tokens(call["messages"][0]["content"], call["tools"], past) + 280
+    without_note = next_prompt_tokens(call["messages"][0]["content"], call["tools"], past)
+    assert without_note < counted < without_note + 280
 
 
 def test_after_a_refusal_the_estimate_is_of_the_offer_without_sight(loop_env: LoopEnv) -> None:

@@ -12,9 +12,16 @@ AttachmentKind = Literal["document", "image", "media"]
 AttachmentStatus = Literal["processing", "ready", "failed"]
 #: What an answer tells the user of itself: ``answer_cut``, ``document_partial``, ``document_unread``,
 #: ``images_dropped`` and ``tools_unavailable`` (workbench on, but no tool offered) belong to the answer,
-#: ``context_trimmed`` to the chat.
+#: ``context_trimmed`` (earlier turns left out) and ``context_thinned`` (earlier turns sent without their tool rounds)
+#: to the chat.
 NoticeCode = Literal[
-    "answer_cut", "document_partial", "document_unread", "images_dropped", "context_trimmed", "tools_unavailable"
+    "answer_cut",
+    "document_partial",
+    "document_unread",
+    "images_dropped",
+    "context_trimmed",
+    "context_thinned",
+    "tools_unavailable",
 ]
 #: What a document's length is counted in.
 MeasureUnit = Literal["page", "slide", "paragraph", "row", "line"]

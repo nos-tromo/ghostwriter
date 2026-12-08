@@ -26,13 +26,16 @@ from ghostwriter.agent.context import (
     PastCall,
     PastTurn,
     _replayed,
-    _Size,
     attachment_facts,
+    base_tokens,
+    cut_at_paragraph,
     estimate_tokens,
     finished_turn,
     fit,
+    messages_tokens,
     next_prompt_tokens,
     user_content,
+    with_summary,
 )
 from ghostwriter.agent.images import (
     LABEL,
@@ -53,6 +56,7 @@ from ghostwriter.agent.images import (
     tool_image_message,
 )
 from ghostwriter.agent.limits import (
+    CHARS_PER_TOKEN,
     HISTORY_ARGUMENT_CHARS,
     HISTORY_RESULT_CHARS,
     INLINE_IMAGE_BYTES,
@@ -170,6 +174,17 @@ def _past_turn(*, user: str, answer: str, rounds: tuple[tuple[PastCall, ...], ..
 def _past_users(messages: list[dict[str, Any]]) -> list[str]:
     """Return the users' messages replayed before the current one."""
     return [m["content"] for m in messages if m["role"] == "user"][:-1]
+
+
+def _call(call_id: str, chars: int) -> PastCall:
+    """Return a call of an earlier turn whose result is ``chars`` long."""
+    path = json.dumps({"path": f"{FOLDER}/lager-{call_id}.pdf"})
+    return PastCall(call_id, "read_document", path, ("Lagerbestand " * chars)[:chars])
+
+
+def _tool_ids(messages: list[dict[str, Any]]) -> list[str]:
+    """Return the calls whose results are sent, in order."""
+    return [m["tool_call_id"] for m in messages if m["role"] == "tool"]
 
 
 def _output(**changes: Any) -> OutputFile:
@@ -706,24 +721,142 @@ def test_the_budget_holds_exactly_at_every_size() -> None:
             assert estimate_tokens(more) > budget
 
 
-def test_the_next_prompt_counts_every_turn_and_the_tools() -> None:
+def test_a_turn_that_does_not_fit_whole_is_replayed_without_its_tool_rounds() -> None:
+    """An older turn too big whole goes bare, its question and its answer; the newer turn keeps its rounds."""
+    older = _past_turn(user="Lies den Bericht", answer="Er nennt drei Lager.", rounds=((_call("call_a", 2_000),),))
+    newer = _past_turn(user="Und Lager 7?", answer="40 Paletten.", rounds=((_call("call_b", 100),),))
+    current = [_user("Weiter")]
+    bare = estimate_tokens([*SYSTEM_ONLY, *_replayed(older, bare=True), *_replayed(newer), *current])
+    assert estimate_tokens([*SYSTEM_ONLY, *_replayed(older), *_replayed(newer), *current]) > bare + 100
+    report = FitReport()
+    messages = fit(SYSTEM, [], [older, newer], current, budget=bare + 100, report=report)
+    assert _past_users(messages) == ["Lies den Bericht", "Und Lager 7?"]
+    assert messages[1:3] == [_user("Lies den Bericht"), {"role": "assistant", "content": "Er nennt drei Lager."}]
+    assert _tool_ids(messages) == ["call_b"]
+    assert (report.replayed_turns, report.thinned_turns, report.thinned, report.trimmed) == (2, 1, True, False)
+
+
+def test_pass_a_stops_at_the_first_turn_that_does_not_fit_even_bare() -> None:
+    """A turn too big even bare ends the replay: the older turn behind it is not slipped in, though it would fit."""
+    past = [
+        _past_turn(user="alt", answer="kurz", rounds=((_call("call_a", 100),),)),
+        _past_turn(user="groß", answer="Übersicht " * 1_000, rounds=((_call("call_b", 100),),)),
+        _past_turn(user="neu", answer="kurz", rounds=((_call("call_c", 100),),)),
+    ]
+    report = FitReport()
+    messages = fit(SYSTEM, [], past, [_user("Weiter")], budget=3_000, report=report)
+    assert _past_users(messages) == ["neu"] and _tool_ids(messages) == ["call_c"]
+    assert (report.past_turns, report.replayed_turns, report.thinned_turns, report.trimmed) == (3, 1, 0, True)
+
+
+def test_pass_b_raises_newer_turns_first_and_skips_one_that_cannot_be_raised() -> None:
+    """The room the middle turn's rounds would take goes to the newest's first; the oldest's small rounds still fit."""
+    oldest = _past_turn(user="alt", answer="Drei Lager.", rounds=((_call("call_a", 300),),))
+    middle = _past_turn(user="mitte", answer="Zwei Lager.", rounds=((_call("call_b", 2_000),),))
+    newest = _past_turn(user="neu", answer="Ein Lager.", rounds=((_call("call_c", 600),),))
+    current = [_user("Weiter")]
+    # Room for the middle turn whole and the others bare: more than the newest and the oldest need together.
+    middle_whole = [*_replayed(oldest, bare=True), *_replayed(middle), *_replayed(newest, bare=True)]
+    budget = estimate_tokens([*SYSTEM_ONLY, *middle_whole, *current])
+    report = FitReport()
+    messages = fit(SYSTEM, [], [oldest, middle, newest], current, budget=budget, report=report)
+    assert _past_users(messages) == ["alt", "mitte", "neu"] and _tool_ids(messages) == ["call_a", "call_c"]
+    assert (report.replayed_turns, report.thinned_turns, report.trimmed) == (3, 1, False)
+    plain_newest = dataclasses.replace(newest, rounds=())
+    assert _tool_ids(fit(SYSTEM, [], [oldest, middle, plain_newest], current, budget=budget)) == ["call_b"]
+
+
+def test_a_text_only_chat_replays_as_before() -> None:
+    """Turns without rounds or pictures go whole, newest first, while they fit, and none is thinned."""
+    past = [_past_turn(user=f"{n}: " + "Größe " * 100, answer="Übersicht " * 60) for n in range(20)]
+    current = [_user("Weiter")]
+    kept: list[PastTurn] = []
+    for turn in reversed(past):
+        whole = [*SYSTEM_ONLY, *(m for t in (turn, *kept) for m in _replayed(t)), *current]
+        if estimate_tokens(whole) + estimate_tokens(TOOLS) > 4_000:
+            break
+        kept.insert(0, turn)
+    report = FitReport()
+    messages = fit(SYSTEM, TOOLS, past, current, budget=4_000, report=report)
+    assert 0 < len(kept) < len(past)
+    assert messages == [*SYSTEM_ONLY, *(m for t in kept for m in _replayed(t)), *current]
+    assert (report.replayed_turns, report.thinned_turns, report.thinned, report.trimmed) == (len(kept), 0, False, True)
+
+
+def test_the_summary_follows_the_system_prompt_and_counts_against_the_budget() -> None:
+    """The summary is a block of the system message: a budget that held three turns without it holds two with it."""
+    summary = "Fakt: Lager 7 hat 40 Paletten."
+    past = [_past_turn(user=f"{n}: " + "Größe " * 100, answer="Übersicht " * 60) for n in range(10)]
+    current = [_user("Weiter")]
+    budget = estimate_tokens([*SYSTEM_ONLY, *(m for turn in past[-3:] for m in _replayed(turn)), *current])
+    without = fit(SYSTEM, [], past, current, budget=budget)
+    messages = fit(SYSTEM, [], past, current, budget=budget, summary=summary)
+    assert len(_past_users(without)) == 3 and len(_past_users(messages)) == 2
+    system = messages[0]["content"]
+    assert system.startswith(SYSTEM + "\n\n") and f"\n<summary>\n{summary}\n</summary>" in system
+    assert messages[0] == {"role": "system", "content": with_summary(SYSTEM, summary)}
+    assert messages[1:] == without[3:] and estimate_tokens(messages) <= budget
+    for blank in (None, "", " \n"):
+        assert fit(SYSTEM, [], past, current, budget=budget, summary=blank) == without
+
+
+def test_the_summary_is_cut_to_a_quarter_of_the_budget_at_a_paragraph() -> None:
+    """A summary longer than a quarter of the round's budget keeps its first whole paragraphs, then a mark."""
+    paragraphs = [(f"Absatz {n:02d}: " + "Lagerbestand und Paletten. " * 20)[:400] for n in range(30)]
+    summary = "\n\n".join(paragraphs)
+    system = fit(SYSTEM, [], [], [_user("Weiter")], budget=8_000, summary=summary)[0]["content"]
+    part = system.split("<summary>\n", 1)[1].removesuffix("\n</summary>")
+    assert len(part) <= 2_000 * CHARS_PER_TOKEN and part.endswith("\n" + CUT_MARK)
+    assert part == "\n\n".join(paragraphs[:14]) + "\n" + CUT_MARK
+
+
+PARAGRAPHS = "\n\n".join(f"Absatz {n:02d}: Lager und Paletten." for n in range(60))
+LINES = "\n".join(f"Zeile {n:02d}: Lager und Paletten." for n in range(60))
+
+
+@pytest.mark.parametrize("limit", [10, 100, 1_000])
+@pytest.mark.parametrize(
+    ("text", "joint"), [(PARAGRAPHS, "\n\n"), (LINES, "\n"), ("Wort " * 400, None)], ids=["paragraphs", "lines", "none"]
+)
+def test_cut_at_paragraph_never_exceeds_its_limit(text: str, joint: str | None, limit: int) -> None:
+    """A text over its limit ends at its last paragraph or line that fits, else anywhere, then a mark."""
+    assert cut_at_paragraph(text, len(text)) == text
+    shortened = cut_at_paragraph(text, limit)
+    assert len(shortened) <= limit and shortened.endswith("\n" + CUT_MARK)
+    kept = shortened.removesuffix("\n" + CUT_MARK)
+    assert text.startswith(kept) and kept
+    if joint is None or limit == 10:
+        assert len(shortened) == limit
+    else:
+        # The longest such prefix: no later joint starts within the room the mark leaves.
+        room = limit - len("\n" + CUT_MARK)
+        assert text[len(kept) :].startswith(joint) and joint not in text[len(kept) + 1 : room + len(joint)]
+
+
+def test_the_next_prompt_counts_every_turn_in_its_base_form_the_tools_and_the_summary() -> None:
     """The estimate is never capped: 40 big turns come to more than the budget, the tool schemas included.
 
-    It is what ``_Size`` makes of the system message and every turn as it is replayed, plus the tools; and
-    what ``fit`` sends when the budget is no limit.
+    It counts the system message with the whole summary, never cut, and every turn bare, as it was replayed before
+    its rounds: what the chat holds after the next summary, which thins no turn.
     """
-    past = _long_past(40)
-    estimate = next_prompt_tokens(SYSTEM, TOOLS, past)
-    messages = [{"role": "system", "content": SYSTEM}, *(m for turn in past for m in _replayed(turn))]
+    past = [dataclasses.replace(turn, rounds=((_call(f"call_{n}", 2_000),),)) for n, turn in enumerate(_long_past(40))]
+    summary = "\n\n".join(f"Absatz {n}: Lager {n} hat {n * 10} Paletten." for n in range(2_000))
+    bare = [m for turn in past for m in _replayed(turn, bare=True)]
+    estimate = next_prompt_tokens(SYSTEM, TOOLS, past, summary=summary)
+    system = {"role": "system", "content": with_summary(SYSTEM, summary)}
+    assert estimate == messages_tokens([system, *bare], None) + estimate_tokens(TOOLS)
     assert estimate > PROMPT_TOKENS
-    assert estimate == _Size(messages).tokens() + estimate_tokens(TOOLS)
-    assert estimate == estimate_tokens(fit(SYSTEM, TOOLS, past, [], budget=10**9)) + estimate_tokens(TOOLS)
-    assert next_prompt_tokens(SYSTEM, [], past) == estimate - estimate_tokens(TOOLS)
+    assert next_prompt_tokens(SYSTEM, [], past, summary=summary) == estimate - estimate_tokens(TOOLS)
+    plain = next_prompt_tokens(SYSTEM, TOOLS, past)
+    assert plain == messages_tokens([*SYSTEM_ONLY, *bare], None) + estimate_tokens(TOOLS)
+    assert estimate - plain >= len(summary) // CHARS_PER_TOKEN
     assert next_prompt_tokens(SYSTEM, TOOLS, []) == estimate_tokens(SYSTEM_ONLY) + estimate_tokens(TOOLS)
+    alone = base_tokens(past[0], None)
+    assert alone == messages_tokens(_replayed(past[0], bare=True), None) < messages_tokens(_replayed(past[0]), None)
 
 
-def test_the_estimate_counts_images_when_the_turn_sees() -> None:
-    """A turn whose question attached a picture counts it, label and cost, when the turn sees; not otherwise."""
+def test_the_estimate_counts_a_picture_as_its_note() -> None:
+    """While the turn sees, a question's picture counts as the note its bare form sends, whatever an image costs."""
     shot = _photo(1, "harbour-photo.jpg")
     past = [_past_turn(user="Was zeigt das Bild?", answer="Einen Hafen.")]
     seen = [PastTurn("Was zeigt das Bild?", (), "Einen Hafen.", False, (shot,))]
@@ -731,18 +864,27 @@ def test_the_estimate_counts_images_when_the_turn_sees() -> None:
     assert next_prompt_tokens(SYSTEM, TOOLS, seen) == plain
     budget = ImageBudget(fixed=280, max_images=8)
     counted = next_prompt_tokens(SYSTEM, TOOLS, seen, images=budget)
-    assert counted >= plain + 280
+    noted = _user("Was zeigt das Bild?\n" + NOT_RESENT.format(label="harbour-photo.jpg"))
+    assert counted == estimate_tokens([*SYSTEM_ONLY, noted, {"role": "assistant", "content": "Einen Hafen."}]) + (
+        estimate_tokens(TOOLS)
+    )
+    assert plain < counted < plain + 280
+    assert next_prompt_tokens(SYSTEM, TOOLS, seen, images=ImageBudget(fixed=None, max_images=8)) == counted
     assert next_prompt_tokens(SYSTEM, TOOLS, past, images=budget) == plain
-    pixels = next_prompt_tokens(SYSTEM, TOOLS, seen, images=ImageBudget(fixed=None, max_images=8))
-    assert pixels > plain and pixels != counted
 
 
-def test_the_estimate_is_not_held_to_the_image_cap() -> None:
-    """Nine pictures over a cap of eight are all counted: the estimate is what could no longer be sent."""
+def test_the_estimate_leaves_no_turn_out_for_the_budget() -> None:
+    """Turns past the budget and nine pictures over a cap of eight all count: the estimate is not held to either."""
     shots = tuple(_photo(n, f"harbour-photo-{n}.jpg") for n in range(1, 10))
-    past = [PastTurn("Was zeigen die Bilder?", (), "Häfen.", False, shots)]
-    capped = next_prompt_tokens(SYSTEM, TOOLS, past, images=ImageBudget(fixed=280, max_images=8))
-    assert capped >= next_prompt_tokens(SYSTEM, TOOLS, past) + 9 * 280
+    past = [*_long_past(40), PastTurn("Was zeigen die Bilder?", (), "Häfen.", False, shots)]
+    budget = ImageBudget(fixed=280, max_images=8)
+    report = FitReport()
+    fit(SYSTEM, TOOLS, past, [_user("Weiter")], images=budget, report=report)
+    assert report.trimmed
+    every = [*(m for turn in past[:-1] for m in _replayed(turn)), *_replayed(past[-1], mode="notes", images=budget)]
+    estimate = next_prompt_tokens(SYSTEM, TOOLS, past, images=budget)
+    assert estimate == messages_tokens([*SYSTEM_ONLY, *every], budget) + estimate_tokens(TOOLS)
+    assert estimate > PROMPT_TOKENS and every[-2]["content"].count("not shown again") == 9
 
 
 def test_earlier_tool_results_follow_up_while_not_expired() -> None:
@@ -1897,6 +2039,32 @@ def test_earlier_turns_replay_with_their_images_while_budget_and_cap_allow() -> 
         "Weiter",
     ]
     assert estimate_tokens(_labelled(by_budget)) + 4 <= 3_000
+
+
+def test_a_bare_turn_sends_notes_for_its_pictures_and_is_raised_within_the_cap() -> None:
+    """A turn's pictures go as notes while it is bare; raised, it never takes the request past the image cap.
+
+    The newest turn's one picture takes the cap of one, so the older turn, whose two would pass it, is raised to its
+    rounds with a note per picture; with no room for its rounds it stays bare, its notes still sent.
+    """
+    pair = (_photo(1, "harbour-photo.jpg"), _photo(2, "kai.jpg"))
+    older = PastTurn("Vergleiche die Fotos", ((_call("call_a", 300),),), "Zwei Häfen.", False, pair)
+    newer = PastTurn("Und dieses?", (), "Ein Kai.", False, (_photo(3, "pier-photo.jpg"),))
+    budget = ImageBudget(280, max_images=1)
+    notes = "\n".join(["Vergleiche die Fotos", *(NOT_RESENT.format(label=image.name) for image in pair)])
+    sent = [notes, [_text("Und dieses?"), *attachment_parts(newer.images, fixed=280)], "Weiter"]
+    report = FitReport()
+    messages = fit(SYSTEM, [], [older, newer], [_user("Weiter")], budget=8_000, images=budget, report=report)
+    assert len(refs(messages)) == 1 and [m["content"] for m in messages if m["role"] == "user"] == sent
+    assert _tool_ids(messages) == ["call_a"] and (report.replayed_turns, report.thinned_turns) == (2, 0)
+    older_bare = [
+        *_replayed(older, bare=True, mode="notes", images=budget),
+        *_replayed(newer, mode="images", images=budget),
+    ]
+    tight = messages_tokens([*SYSTEM_ONLY, *older_bare, _user("Weiter")], budget)
+    bare = fit(SYSTEM, [], [older, newer], [_user("Weiter")], budget=tight, images=budget, report=report)
+    assert len(refs(bare)) == 1 and [m["content"] for m in bare if m["role"] == "user"] == sent
+    assert _tool_ids(bare) == [] and (report.replayed_turns, report.thinned_turns) == (2, 1)
 
 
 def test_without_an_image_budget_nothing_changes() -> None:
