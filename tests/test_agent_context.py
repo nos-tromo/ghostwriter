@@ -771,6 +771,27 @@ def test_fit_reports_the_turns_it_replayed() -> None:
     assert not FitReport().trimmed
 
 
+def test_fit_reports_a_summary_it_cut_or_left_out_as_a_trim() -> None:
+    """A summary a round carries only in part, or not at all, is a trim: what it held of the chat was left out."""
+    lines = "\n".join(f"- Lager {n} hat {n} Paletten." for n in range(200))
+    summary = f"## Wünsche\nKurz antworten.\n\n## Protokoll\n{lines}"
+    current = [_user("Weiter")]
+    alone = messages_tokens([*SYSTEM_ONLY, *current], None)
+    whole = FitReport()
+    sent = fit(SYSTEM, [], [], current, budget=40_000, report=whole, summary=summary)
+    assert "Lager 199" in sent[0]["content"] and not whole.summary_cut and not whole.trimmed
+    cut = FitReport()
+    sent = fit(SYSTEM, [], [], current, budget=alone + 400, report=cut, summary=summary)
+    assert "Lager 1 " in sent[0]["content"] and "Lager 199" not in sent[0]["content"]
+    assert cut.summary_cut and cut.trimmed and (cut.past_turns, cut.replayed_turns) == (0, 0)
+    gone = FitReport()
+    sent = fit(SYSTEM, [], [], current, budget=alone, report=gone, summary=summary)
+    assert sent[0]["content"] == SYSTEM and gone.summary_cut and gone.trimmed
+    none = FitReport()
+    fit(SYSTEM, [], [], current, budget=alone, report=none)
+    assert not none.summary_cut and not none.trimmed
+
+
 def test_fit_without_a_report_is_unchanged() -> None:
     """A report only watches: the messages are the same with it and without it."""
     past, current = _long_past(5), [_user("Fasse zusammen")]

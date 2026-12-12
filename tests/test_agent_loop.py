@@ -915,15 +915,20 @@ def test_a_last_round_at_its_cap_without_text_is_an_answer_cut(loop_env: LoopEnv
 
 
 def test_each_round_and_each_call_not_sent_is_logged(loop_env: LoopEnv) -> None:
-    """Each round logs its end, time, calls and tokens; a refused call its place, its reason and the tool."""
+    """Each round logs its end, time, calls and tokens, its prompt's too, counted and estimated; a refused call why."""
     with _logged() as lines:
         loop_env.run(
             [*_calls("[1]"), usage_chunk(900, 40, "served-model")],
             [text_chunk("Summe: 42"), usage_chunk(900, 12, "served-model")],
         )
-    assert ("INFO", "Model round 1 ended at 0 s: None, 1 calls, 40 output tokens") in lines
+    ended = [line for level, line in lines if level == "INFO" and line.startswith("Model round")]
+    counted = r"; prompt 900 tokens, estimated (\d+)"
+    first = re.fullmatch(r"Model round 1 ended at 0 s: None, 1 calls, 40 output tokens" + counted, ended[0])
+    second = re.fullmatch(r"Model round 2 ended at 0 s: None, 0 calls, 12 output tokens" + counted, ended[1])
+    assert first is not None and second is not None and len(ended) == 2
+    # The estimate is of the request as it was fitted: the second round holds the first one's call and its result.
+    assert 0 < int(first.group(1)) < int(second.group(1))
     assert ("INFO", "Call 1 of round 1 not sent: bad_arguments (read_document)") in lines
-    assert ("INFO", "Model round 2 ended at 0 s: None, 0 calls, 12 output tokens") in lines
 
 
 def test_tools_stop_at_the_wall_time(loop_env: LoopEnv) -> None:
@@ -2992,6 +2997,119 @@ def test_a_thinned_chat_is_told_once(loop_env: LoopEnv) -> None:
     assert not any(isinstance(e, StatusEvent) for e in events) and len(loop_env.fake.calls) == 2
     assert loop_env.notices() == [{"code": "context_thinned"}]
     assert _questions(loop_env.sent(1)) == 11
+
+
+#: A tool result of about 5,400 tokens, near the most a round keeps of one.
+BIG_RESULT = ToolResult(json.dumps({"text": "Zeile " * 2_700}), ())
+
+
+def test_a_later_round_that_leaves_turns_out_is_told_there_once(loop_env: LoopEnv) -> None:
+    """A tool result that takes the room of earlier turns is told with the round that first leaves them out.
+
+    The first round replays every turn and tells nothing; the second, holding the result, leaves turns out and tells
+    it before its text; the third, as short of room, tells nothing again. The notice is stored with the answer.
+    """
+    _chat_of(loop_env, 11)
+    loop_env.workbench.answers = [BIG_RESULT, RESULT]
+    events = loop_env.run(_calls(READ_SALES), _calls(READ_SALES), [text_chunk("Summe: 42")])
+    assert _questions(loop_env.sent(1)) == 12
+    assert _questions(loop_env.sent(2)) < 12 and _questions(loop_env.sent(3)) < 12
+    assert [e for e in events if isinstance(e, NoticeEvent)] == [NoticeEvent("context_trimmed")]
+    told = events.index(NoticeEvent("context_trimmed"))
+    assert isinstance(events[0], StepEvent) and told < events.index(TokenEvent("Summe: 42"))
+    assert loop_env.notices() == [{"code": "context_trimmed"}]
+
+
+def test_a_later_round_that_thins_turns_is_told_there_once(loop_env: LoopEnv) -> None:
+    """Earlier turns sent whole by the first round and without their tool rounds by a later one are told thinned."""
+    answers = _chat_of(loop_env, 7)
+    for n, answer in enumerate(answers):
+        loop_env.store.add_step(
+            answer,
+            id=str(uuid4()),
+            position=0,
+            round=1,
+            call_id=f"call_{n}",
+            tool="read_document",
+            arguments=json.dumps({"path": f"{FOLDER}/teil-{n}.pdf", "note": "x" * 1_900}),
+            result=json.dumps({"text": "Zeile " * 400}),
+            status="ok",
+        )
+    loop_env.workbench.answers = [BIG_RESULT, RESULT]
+    events = loop_env.run(_calls(READ_SALES), _calls(READ_SALES), [text_chunk("Summe: 42")])
+    replayed = [sum(m["role"] == "tool" for m in loop_env.sent(n)) for n in (1, 2, 3)]
+    assert replayed[0] == 7 and replayed[1] - 1 < 7
+    assert all(_questions(loop_env.sent(n)) == 8 for n in (1, 2, 3))
+    assert [e for e in events if isinstance(e, NoticeEvent)] == [NoticeEvent("context_thinned")]
+    assert isinstance(events[0], StepEvent)
+    assert loop_env.notices() == [{"code": "context_thinned"}]
+
+
+def test_a_continuation_that_leaves_turns_out_tells_it(loop_env: LoopEnv) -> None:
+    """A continuation whose answer so far takes the room of earlier turns tells the trim, kept with the answer."""
+    _chat_of(loop_env, 9)
+    loop_env.run([text_chunk("Kapitel " * 4_000), finish_chunk("length")])
+    assert _questions(loop_env.sent(1)) == 10 and loop_env.notices() == [{"code": "answer_cut"}]
+    assert loop_env.go_on(GO_ON) == [NoticeEvent("context_trimmed"), TokenEvent(" weiter.")]
+    assert _questions(loop_env.sent(2)) < 10
+    assert loop_env.notices() == [{"code": "context_trimmed"}]
+
+
+def _cramped(env: LoopEnv, **overrides: Any) -> None:
+    """Give the env the smallest context: 8,000 tokens for a reasoning round's prompt, 16,000 for a plain one's."""
+    env.settings = dataclasses.replace(env.settings, context_tokens=22_000, **overrides)
+
+
+#: A question of about 9,000 tokens: over a reasoning round's prompt at the smallest context, within a plain one's.
+NO_ROOM_QUESTION = "Größe " * 4_500
+NO_ROOM_TOLD = [NoticeEvent("context_trimmed"), NoticeEvent("reasoning_no_room")]
+
+
+@pytest.mark.parametrize("summaries", [False, True], ids=["summaries-off", "summaries-on"])
+def test_reasoning_that_leaves_no_room_is_told_with_the_trim(loop_env: LoopEnv, summaries: bool) -> None:
+    """A reasoning message with no room for any turn, which a plain one would have, says so after the trim.
+
+    Summaries on or off: no summary could make room, so none is asked for.
+    """
+    _cramped(loop_env, summary=summaries)
+    _chat_of(loop_env, 2)
+    events = loop_env.run([text_chunk("Knapp.")], content=NO_ROOM_QUESTION, reasoning=True)
+    assert events == [*NO_ROOM_TOLD, TokenEvent("Knapp.")]
+    assert len(loop_env.fake.calls) == 1 and _questions(loop_env.sent(1)) == 1
+    assert loop_env.notices() == [{"code": "context_trimmed"}, {"code": "reasoning_no_room"}]
+
+
+def test_no_room_is_not_laid_on_reasoning_without_it(loop_env: LoopEnv) -> None:
+    """The same message without reasoning has room, and tells nothing of reasoning."""
+    _cramped(loop_env)
+    _chat_of(loop_env, 2)
+    events = loop_env.run([text_chunk("Knapp.")], content=NO_ROOM_QUESTION)
+    assert NoticeEvent("reasoning_no_room") not in events and _questions(loop_env.sent(1)) > 1
+
+
+def test_no_room_is_not_laid_on_reasoning_when_a_plain_round_has_none_either(loop_env: LoopEnv) -> None:
+    """A question over a plain round's budget too is trimmed as any other: turning reasoning off would not help."""
+    _chat_of(loop_env, 2)
+    events = loop_env.run([text_chunk("Zu lang.")], content="Größe " * 20_000, reasoning=True)
+    assert events == [NoticeEvent("context_trimmed"), TokenEvent("Zu lang.")]
+
+
+def test_a_reasoning_trim_with_room_says_nothing_of_reasoning(loop_env: LoopEnv) -> None:
+    """A reasoning message that has room for some turns and leaves others out is a trim alone."""
+    _chat_of(loop_env, 12)
+    events = loop_env.run([text_chunk("Summe: 42")], reasoning=True)
+    assert events == [NoticeEvent("context_trimmed"), TokenEvent("Summe: 42")]
+    assert 1 < _questions(loop_env.sent(1)) < 13
+
+
+def test_a_summary_that_gives_way_is_told_as_a_trim(loop_env: LoopEnv) -> None:
+    """A round with no room for the chat's summary leaves it out and tells the trim, though no turn was left out."""
+    answers = _chat_of(loop_env, 2)
+    loop_env.store.set_summary(CHAT, through=answers[-1], content=SUMMARY, turns=2)
+    _cramped(loop_env)
+    events = loop_env.run([text_chunk("Knapp.")], content=NO_ROOM_QUESTION, reasoning=True)
+    assert "Lager 7" not in loop_env.sent(1)[0]["content"] and _questions(loop_env.sent(1)) == 1
+    assert events == [*NO_ROOM_TOLD, TokenEvent("Knapp.")]
 
 
 def test_a_reasoning_message_compacts_on_its_own_budget(loop_env: LoopEnv) -> None:

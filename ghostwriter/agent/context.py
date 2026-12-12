@@ -7,7 +7,7 @@ sections asked for, else in :data:`~ghostwriter.agent.prompt.SUMMARY_RECORD_BLOC
 ``SUMMARY_BUDGET_SHARE`` of the round's budget, so that a smaller budget (a reasoning round, a lowered context)
 is never crowded out by it, and to the room the system prompt, the tool schemas and the current turn leave, so that
 it never takes a request over the budget nor makes the current turn give way; one cut to nothing is left out, and
-neither cut is a notice. It counts as part of that message, its characters as a prompt counts them
+either cut is a trim in the round's report. It counts as part of that message, its characters as a prompt counts them
 (:func:`prompt_chars`, a line break two). The current turn is always sent; while it alone
 is over budget, its oldest tool results are cleared, one at a time, and then, still over, its oldest calls'
 arguments are cut as a replayed call's are.
@@ -1002,16 +1002,18 @@ class FitReport:
         past_turns: The earlier turns there were.
         replayed_turns: Those replayed, the newest of them.
         thinned_turns: Those replayed that have tool rounds, sent without them.
+        summary_cut: Whether the chat's summary was cut for the round, or left out of it.
     """
 
     past_turns: int = 0
     replayed_turns: int = 0
     thinned_turns: int = 0
+    summary_cut: bool = False
 
     @property
     def trimmed(self) -> bool:
-        """Whether earlier turns were left out."""
-        return self.replayed_turns < self.past_turns
+        """Whether earlier turns were left out, or the summary of those before them was not sent whole."""
+        return self.replayed_turns < self.past_turns or self.summary_cut
 
     @property
     def thinned(self) -> bool:
@@ -1034,9 +1036,9 @@ def fit(
     """Return the messages of a round, within the budget as far as the current turn allows.
 
     A report, when given, is filled once the replay ends: how many earlier turns there were, how many
-    were replayed, and how many of those were sent bare. It changes nothing of the messages. The loop gives one to
-    the message's first round only, and its try without images, whose trim and thinning are the chat's
-    (``context_trimmed``, ``context_thinned``).
+    were replayed, how many of those were sent bare, and whether the summary was cut or left out. It changes nothing
+    of the messages. The loop gives one to every round, and to its try without images, and tells the first trim and
+    the first thinning of an answer (``context_trimmed``, ``context_thinned``).
 
     Args:
         system: The system prompt.
@@ -1048,7 +1050,8 @@ def fit(
         images: What an image costs and how many a request carries; ``None`` when the model is
             sent no images, and earlier turns are replayed as their text.
         view: Whether the round offers ``view_file``; without it no note names the tool.
-        report: Filled with the earlier turns there were, those replayed and those thinned; ``None`` for none.
+        report: Filled with the earlier turns there were, those replayed and those thinned, and whether the summary
+            was cut; ``None`` for none.
         summary: The chat's summary, which the system message carries after the system prompt
             (:func:`with_summary`), cut at a paragraph to the smaller of ``SUMMARY_BUDGET_SHARE`` of the budget and
             the room the system prompt, the tool schemas and the current turn, as given, leave; left out when nothing
@@ -1070,6 +1073,8 @@ def fit(
     # current turn leave: it never takes a request over the budget, nor makes the current turn give way.
     share = int(budget * SUMMARY_BUDGET_SHARE) * CHARS_PER_TOKEN
     head = with_summary(system, summary, limit=share, room=size.left(budget - fixed))
+    if report is not None:
+        report.summary_cut = head != with_summary(system, summary)
     if head != system:
         summarised = {"role": "system", "content": head}
         size.chars += len(compact(summarised)) - len(compact(kept[0]))

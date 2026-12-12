@@ -36,12 +36,16 @@ so the anchor is never the answer being written, and Regenerate, which replaces 
 The user is told, as a notice, what limited the answer (:class:`~ghostwriter.agent.notices.NoticeEvent`),
 and the answer's progress keeps each notice told. With workbench on but no tool offered to the first round (its
 discovery failed), ``tools_unavailable`` comes first, before any text, and the prompt asks the model to have the
-message sent again (:data:`~ghostwriter.agent.prompt.UNREACHABLE`); no file notice follows it. The message's first
-round fills a
+message sent again (:data:`~ghostwriter.agent.prompt.UNREACHABLE`); no file notice follows it. Every round, a
+continuation's too, fills a
 :class:`~ghostwriter.agent.context.FitReport`, filled again when the round goes once more without images:
 when the request the router took sent earlier turns without their tool rounds, ``context_thinned`` is told, and
-when it left earlier turns out, ``context_trimmed``, each with that request's first event, before any text, once per
-message; a request the router refused tells nothing. The last round,
+when it left earlier turns out, or did not carry the chat's summary whole, ``context_trimmed``, each with that
+request's first event, before that round's text, once per answer: by the first round it holds for, which is a later
+one when a tool's results take the room, and never again by a continuation of an answer that already tells it; a
+request the router refused tells nothing. A reasoning message whose question leaves no room for any earlier turn,
+where a round without thinking would have room (:meth:`_Request.room`), tells ``reasoning_no_room`` after its
+``context_trimmed``: turning reasoning off is then what helps, and a new chat is not. The last round,
 one without calls and not stopped, that ends at its cap (:func:`_at_cap`, the reasoning cap for a reasoning
 message) is followed by ``answer_cut``. Each call goes into the answer's :class:`~ghostwriter.agent.notices.Reading`
 with what the model reads back of it; once the rounds have ended, a stop or a model error included, the loop tells
@@ -196,7 +200,7 @@ from ghostwriter.config import Settings
 from ghostwriter.db import utcnow
 from ghostwriter.inference import ModelClient, inference_headers
 from ghostwriter.nextext import NextextHealth, serves_media
-from ghostwriter.schemas import ResultOut, StepOut
+from ghostwriter.schemas import NoticeCode, ResultOut, StepOut
 from ghostwriter.store import ChatStore, UserTurn
 from ghostwriter.utils.audit_event import AuditWriteError
 from ghostwriter.vision import VIEW_TOOL, Vision
@@ -412,6 +416,8 @@ class _Progress:
             closing text, where the model names its results.
         withdrawn: Whether the tools were withdrawn for the rest of the message.
         notices: Every notice the user was told, in order.
+        no_room: Whether the message thinks and so leaves no room for any earlier turn, where a round without
+            thinking would have room: told as ``reasoning_no_room`` with the message's trim.
         next_prompt: Estimates the tokens of the next message's prompt from the answer's text, as the turn stands
             when it is called (the offer in force, the turn's messages); set once the turn's messages exist, and
             ``None`` until then.
@@ -426,6 +432,7 @@ class _Progress:
     written: int = 0
     withdrawn: bool = False
     notices: list[NoticeEvent] = field(default_factory=list)
+    no_room: bool = False
     next_prompt: Callable[[str], int] | None = None
     reading: Reading = field(default_factory=Reading)
 
@@ -445,6 +452,17 @@ class _Progress:
         """
         self.notices.append(event)
         return event
+
+    def tells(self, code: NoticeCode) -> bool:
+        """Return whether the answer already tells a notice.
+
+        Args:
+            code: The notice's code.
+
+        Returns:
+            Whether a notice of that code is among those told: of a continuation, the stored ones too.
+        """
+        return any(notice.code == code for notice in self.notices)
 
 
 @dataclass
@@ -578,6 +596,23 @@ class _Request:
             self._blind = self.blind()
         return self._blind
 
+    def room(self, question: dict[str, Any], sight: _Sight, *, budget: int | None = None) -> int:
+        """Return the tokens a message's first round has for the earlier turns and the summary.
+
+        Args:
+            question: The question's message.
+            sight: The turn's images: the first round's offer, and what an image costs.
+            budget: The round's budget; :attr:`budget` when ``None``.
+
+        Returns:
+            The budget less the system prompt without the summary, the question and the tool schemas; zero or less
+            when the question leaves no room for any turn.
+        """
+        offer = self.offer(sight)
+        head = [{"role": "system", "content": offer.system}, question]
+        tools = estimate_tokens(offer.tools) if offer.tools else 0
+        return (self.budget if budget is None else budget) - messages_tokens(head, sight.budget) - tools
+
     def fitted(
         self, current: list[dict[str, Any]], sight: _Sight, *, tooled: bool, report: FitReport | None = None
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -588,7 +623,7 @@ class _Request:
             sight: The turn's images: the offer, and what an image costs.
             tooled: Whether the round may offer tools.
             report: Filled with the earlier turns there were, those replayed and those of them thinned (sent without
-                their tool rounds); ``None`` for none.
+                their tool rounds), and whether the summary was cut; ``None`` for none.
 
         Returns:
             The messages (:func:`~ghostwriter.agent.context.fit`), the summary in the system message and their refs
@@ -919,7 +954,9 @@ class AgentLoop:
         The chat's summary and the turns after its anchor are read first. Before the rounds, a compaction
         (:meth:`_compact`) may fold the oldest of those turns into the summary; the wall (``GHOSTWRITER_MESSAGE_WALL``)
         starts again after it, so ``TOOL_CUTOFF_S`` counts from there. A stop during the compaction runs no round,
-        and is a stop, never the model error. With workbench on and no tool offered to the first round,
+        and is a stop, never the model error. A reasoning message whose question leaves no room for any earlier turn,
+        where a round without thinking would have room, is marked (:attr:`_Progress.no_room`), and says so with its
+        trim. With workbench on and no tool offered to the first round,
         ``tools_unavailable`` is told before the rounds, and no file notice after them. Once the rounds have ended,
         however they ended, the answer's cards are stored and told (:meth:`_cards`), and what the rounds raised is
         raised after them. Otherwise (also on a stop or a model error), each ``document_partial`` of the chat's
@@ -967,6 +1004,13 @@ class AgentLoop:
             return _estimate(request, sight, turns)
 
         message.next_prompt = next_prompt
+        # Thinking takes the room of every earlier turn where a round without it would have some: told with the trim,
+        # as turning reasoning off is then what helps, and no summary and no new chat is.
+        message.no_room = (
+            turn.reasoning
+            and request.room(current[0], sight) <= 0
+            and request.room(current[0], sight, budget=prompt_tokens(settings.context_tokens, reasoning=False)) > 0
+        )
         yield from self._compact(turn, audit, sight, request, current[0], headers=headers)
         # The wall bounds the tools alone: the time a summary took is not theirs.
         message.started = self._clock()
@@ -1185,10 +1229,7 @@ class AgentLoop:
         """
         if not self._settings.summary:
             return
-        offer = request.offer(sight)
-        head = [{"role": "system", "content": offer.system}, question]
-        tools = estimate_tokens(offer.tools) if offer.tools else 0
-        room = request.budget - messages_tokens(head, sight.budget) - tools
+        room = request.room(question, sight)
         # A question that leaves no room for any turn gains nothing from a summary; nor is the dry fit made, which
         # would log the question over the budget before the first round does.
         if room <= 0:
@@ -1524,13 +1565,14 @@ class AgentLoop:
     ) -> Generator[TurnEvent, None, tuple[RoundDone | None, list[dict[str, Any]]]]:
         """Fit one round, stream it with its images and record it; a round refused with images goes once more.
 
-        The message's first round is fitted with a :class:`~ghostwriter.agent.context.FitReport`, and so is
-        its try without images, which fills the report again. ``context_thinned``, then ``context_trimmed``, is
-        told with the first event of the try the router took, before any text, when that try's fit sent earlier
-        turns without their tool rounds, or left earlier turns out: what is told is the request sent and taken,
-        never one refused. A later round's thinning or trim is
-        not told: the chat was trimmed in the first, and results the model pages past are its own; nor is a
-        continuation's, as Continue keeps the answer's notices and computes only ``answer_cut`` again.
+        Every round, a continuation's too, is fitted with a :class:`~ghostwriter.agent.context.FitReport`, and so
+        is its try without images, which fills the report again. ``context_thinned``, then ``context_trimmed``, is
+        told with the first event of the try the router took, before the round's text, when that try's fit sent
+        earlier turns without their tool rounds, or left earlier turns out or cut the summary: what is told is the
+        request sent and taken, never one refused. Each is told once per answer, by the first round it holds for: a
+        later round whose tool results take the room of earlier turns tells it then, and a continuation tells what
+        the answer's stored notices do not tell already. ``reasoning_no_room`` follows the trim of a message marked
+        so (:attr:`_Progress.no_room`).
         The renditions of the attached pictures the round is the first to send are fetched first, and
         the newest tool images it has no room for are kept as never shown. A failure before any text,
         with a status of :data:`REFUSED_IMAGE_STATUSES` (a refusal for length among them,
@@ -1556,21 +1598,20 @@ class AgentLoop:
 
         Yields:
             TurnEvent: ``images_dropped`` when it goes again without images; ``context_thinned`` and
-            ``context_trimmed`` before the text of the try the router took, when the first round's fit thinned or
-            left out earlier turns; the round's text.
+            ``context_trimmed`` (then ``reasoning_no_room``) before the text of the try the router took, when its
+            fit is the answer's first to thin or to leave out earlier turns; the round's text.
 
         Returns:
             How the round ended, ``None`` when the turn ends with it as it failed; and the tools it offered.
         """
-        report = FitReport() if round_no == 1 and not turn.continued else None
+        report: FitReport | None = FitReport()
         fitted, tools = request.fitted(current, sight, tooled=tooled, report=report)
         if sight.showing:
             self._fetch(turn, sight, fitted)
             _keep_unseen(current, fitted, sight.bank)
         while True:
-            wire, count = materialise(
-                without_images(fitted) if sight.dropped else fitted, sight.bank, view=sight.showing
-            )
+            request_sent = without_images(fitted) if sight.dropped else fitted
+            wire, count = materialise(request_sent, sight.bank, view=sight.showing)
             said = False
             done: RoundDone | None = None
             try:
@@ -1586,11 +1627,13 @@ class AgentLoop:
                 ):
                     if report is not None:
                         # The router took this attempt: its fit is the one sent, and its thinning and trim are told,
-                        # once.
-                        if report.thinned:
+                        # unless the answer tells them already.
+                        if report.thinned and not message.tells("context_thinned"):
                             yield message.told(NoticeEvent("context_thinned"))
-                        if report.trimmed:
+                        if report.trimmed and not message.tells("context_trimmed"):
                             yield message.told(NoticeEvent("context_trimmed"))
+                            if message.no_room:
+                                yield message.told(NoticeEvent("reasoning_no_room"))
                         report = None
                     if isinstance(event, TextDelta):
                         if not said and message.shown:
@@ -1631,13 +1674,16 @@ class AgentLoop:
             if done is None:
                 raise RuntimeError("a model round ended without its last event")
             audit.model_called(round=round_no, done=done, outcome="ok", images=count)
+            # The prompt as the router counted it and as it was fitted, so that the estimate can be measured.
             logger.info(
-                "Model round {} ended at {:.0f} s: {}, {} calls, {} output tokens",
+                "Model round {} ended at {:.0f} s: {}, {} calls, {} output tokens; prompt {} tokens, estimated {}",
                 round_no,
                 self._clock() - message.started,
                 done.finish_reason,
                 len(done.calls),
                 done.output_tokens,
+                done.input_tokens,
+                messages_tokens(request_sent, sight.budget) + (estimate_tokens(tools) if tools else 0),
             )
             return done, tools
 
