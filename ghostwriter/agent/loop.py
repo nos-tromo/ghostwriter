@@ -1087,14 +1087,14 @@ class AgentLoop:
         """Set a continuation up and run its one round; an error that ended it comes last.
 
         The answer so far is the base its new text is appended to, and its stored notices, read back
-        (:meth:`~ghostwriter.agent.notices.NoticeEvent.from_stored`), are its notices, ``answer_cut`` among them
-        until the round wrote text and ended cleanly. The turns are read as the answer being continued read them: the chat's
+        (:meth:`~ghostwriter.agent.notices.NoticeEvent.from_stored`), are its notices, ``answer_cut`` among them until
+        the round wrote text and ended cleanly. The turns are read as the answer being continued read them: the chat's
         summary, and the turns after its anchor, with sight while the message's turn would see (a picture's line then
-        does not say it was not shown). A continuation never folds turns into the summary. The round goes as
-        for a turn that does not see: the blind offer, no tool, no image sent again. The next prompt is estimated
-        as :meth:`_answer` estimates it, for the next message as it will be offered: with the offer that sees and
-        what images cost while the message's turn would see, the answer as it then reads. A continuation stopped
-        before it began reads nothing.
+        does not say it was not shown). A continuation never folds turns into the summary. The round goes as for a turn
+        that does not see: the blind offer, no tool, no image sent again. The next prompt is estimated as
+        :meth:`_answer` estimates it, for the next message as it will be offered: with the offer that sees and what
+        images cost while the message's turn would see, the answer as it then reads. A continuation stopped before it
+        began reads nothing.
 
         Args:
             turn: The continued turn.
