@@ -1,14 +1,32 @@
-"""The messages a round sends: the system prompt, earlier turns that fit, and the current turn.
+"""The messages a round sends: the system prompt and the chat's summary, earlier turns that fit, and the current turn.
 
 The budget is counted as characters of the messages' compact JSON over ``CHARS_PER_TOKEN``,
-the tool schemas included. The current turn is always sent; while it alone is over budget,
-its oldest tool results are cleared, one at a time, and then, still over, its oldest calls'
-arguments are cut as a replayed call's are. Earlier turns are then added newest
-first, whole, while they fit: each as its question, per round an assistant message with its
-calls and one tool message per call, then its answer. A replayed call's arguments stay a
-JSON object, which chat templates parse, and are cut to ``HISTORY_ARGUMENT_CHARS``; its
-result is cut to ``HISTORY_RESULT_CHARS``. A :class:`FitReport` counts the earlier turns and
-those replayed.
+the tool schemas included. The system message carries the chat's summary, when it has one, after the
+system prompt (:func:`with_summary`: in :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK` while it has the two
+sections asked for, else in :data:`~ghostwriter.agent.prompt.SUMMARY_RECORD_BLOCK`), cut at a paragraph to
+``SUMMARY_BUDGET_SHARE`` of the round's budget, so that a smaller budget (a reasoning round, a lowered context)
+is never crowded out by it, and to the room the system prompt, the tool schemas and the current turn leave, so that
+it never takes a request over the budget nor makes the current turn give way; one cut to nothing is left out, and
+either cut is a trim in the round's report. It counts as part of that message, its characters as a prompt counts them
+(:func:`prompt_chars`, a line break two). The current turn is always sent; while it alone
+is over budget, its oldest tool results are cleared, one at a time, and then, still over, its oldest calls'
+arguments are cut as a replayed call's are.
+
+An earlier turn is replayed whole (its question, per round an assistant message with its calls and one tool
+message per call, then its answer) or bare (its question and its answer, its tool rounds left out); its
+answer is always whole. A replayed call's arguments stay a JSON object, which chat templates parse, and are cut
+to ``HISTORY_ARGUMENT_CHARS``; its result is cut to ``HISTORY_RESULT_CHARS``. With an image budget and pictures
+attached to its question, its forms are, richest first: whole with images, whole with a note per picture, bare
+with images, and bare with notes, its base form; otherwise whole, and bare, its base form. A turn without
+rounds is the same bare and whole. The earlier turns go in two passes, both newest first:
+
+- pass A takes each turn in its base form while it fits the budget and the image cap, and stops at the first
+  that does not, so that the replay is a run of the newest turns;
+- pass B raises each turn taken to the richest form whose extra size still fits the budget and the cap; a turn
+  that cannot be raised stays as it is, and older turns are still tried.
+
+A chat of text alone replays as it did before thinning: the newest whole turns that fit. A :class:`FitReport`
+counts the earlier turns, those replayed and those thinned (taken with tool rounds, sent bare).
 
 With an :class:`~ghostwriter.agent.images.ImageBudget`, an image ref counts as its label's
 characters plus :func:`~ghostwriter.agent.images.estimate_image_tokens`, and a request carries
@@ -31,23 +49,25 @@ So the document the model just asked for outlasts the pictures of the question, 
 or can look at, and the images it just asked for outrank text it has already read. Each image
 leaves a note in its place, and a picture's strips give way together. A question's picture that
 gives way stays a ref in the turn: a later round sends it when there is room, and never says it
-was shown before. An earlier turn with images is replayed with them while the budget and the cap
-allow, else with a note per image that ``view_file`` shows it; a tool image is never replayed.
+was shown before. An earlier turn's pictures go as images in a form that carries them while the budget and the
+cap allow, else as a note per image that ``view_file`` shows it; a tool image is never replayed.
 In a round that does not offer ``view_file`` (``view=False``), every note keeps what happened and
 leaves the tool out (:data:`~ghostwriter.agent.images.WITHOUT_VIEW`).
 Without an image budget, the current turn's results are cleared oldest first and then arguments
 cut, as before; an earlier turn is replayed as its text, and the current turn must hold no image ref.
 
 At the end of an answer :func:`next_prompt_tokens` estimates what the next message's prompt starts with: the
-system prompt, the tool schemas and every turn as :func:`fit` would replay it, the answer just finished
-(:func:`finished_turn`) among them. It is sized by the same code and counts what could no longer be sent: no
-budget, no image cap.
+system prompt with the whole summary, the tool schemas and every turn in its base form, the answer just finished
+(:func:`finished_turn`) among them. It is sized by the same code and holds no turn back for a budget or an image
+cap; a turn's tool rounds and pictures are never counted, as thinning drops them before any turn is left out.
 
 A continuation (Continue) sends its turn as :func:`continuation` gives it: the turn replayed as an earlier one is,
 the answer so far its last message, and for a provider that does not go on in that message, an instruction after it.
 """
 
+import functools
 import math
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -76,8 +96,14 @@ from ghostwriter.agent.images import (
     siblings,
     told,
 )
-from ghostwriter.agent.limits import CHARS_PER_TOKEN, HISTORY_ARGUMENT_CHARS, HISTORY_RESULT_CHARS, PROMPT_TOKENS
-from ghostwriter.agent.prompt import CONTINUE
+from ghostwriter.agent.limits import (
+    CHARS_PER_TOKEN,
+    HISTORY_ARGUMENT_CHARS,
+    HISTORY_RESULT_CHARS,
+    PROMPT_TOKENS,
+    SUMMARY_BUDGET_SHARE,
+)
+from ghostwriter.agent.prompt import CONTINUE, SUMMARY_BLOCK, SUMMARY_RECORD_BLOCK
 from ghostwriter.agent.tools import CUT_MARK, compact, cut, echoed_arguments, parse_arguments
 from ghostwriter.schemas import AttachmentOut
 from ghostwriter.upload import media_kind
@@ -86,6 +112,15 @@ from ghostwriter.upload import media_kind
 CLEARED: Final = "[cleared to make room; call the tool again if you need it]"
 #: How an earlier turn is replayed: with its images, with a note per image, or as its text alone.
 ReplayMode = Literal["images", "notes", "none"]
+#: A form an earlier turn is replayed in: whether it is bare (sent without its tool rounds), and how the pictures of
+#: its question go.
+_Form = tuple[bool, ReplayMode]
+#: The tag of the summary's block, which a summary's text may hold: taken out of the text, so that the block opens and
+#: closes only where :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK` does.
+SUMMARY_TAG: Final = "summary"
+#: How far back from the end of its room :func:`cut_at_paragraph` still cuts at a blank line, as a share of the room;
+#: farther back, the last line break is taken instead, so that a long list is not lost to an early paragraph's end.
+PARAGRAPH_REACH: Final = 0.25
 #: The most pages or slides without text an attachment's line lists.
 LISTED_PAGES: Final = 10
 #: What an Office attachment's line calls its format, by the name's suffix: the keys are
@@ -135,6 +170,19 @@ class PastCall:
 
 
 @dataclass(frozen=True)
+class NamedFile:
+    """A file of a turn, by its name and its path in the chat's workbench folder.
+
+    Attributes:
+        name: The file's name.
+        path: Its path.
+    """
+
+    name: str
+    path: str
+
+
+@dataclass(frozen=True)
 class PastTurn:
     """An earlier question and its answer.
 
@@ -144,6 +192,11 @@ class PastTurn:
         answer: The answer's text.
         expired: Whether any of its files or tool contents have expired.
         images: The pictures its question attached that are still ready to be seen.
+        end_id: The id of the turn's last message: its answer, or its question when it has none.
+        question: The question's own text, without attachment lines.
+        attached: The files its question attached.
+        made: The files its answer made.
+        tools: The tools its steps called, in order of first use, expired steps included.
     """
 
     user: str
@@ -151,6 +204,11 @@ class PastTurn:
     answer: str
     expired: bool
     images: tuple[AttachedImage, ...] = ()
+    end_id: str = ""
+    question: str = ""
+    attached: tuple[NamedFile, ...] = ()
+    made: tuple[NamedFile, ...] = ()
+    tools: tuple[str, ...] = ()
 
 
 def estimate_tokens(value: str | Sequence[Mapping[str, Any]]) -> int:
@@ -164,6 +222,153 @@ def estimate_tokens(value: str | Sequence[Mapping[str, Any]]) -> int:
     """
     text = value if isinstance(value, str) else compact(list(value))
     return math.ceil(len(text) / CHARS_PER_TOKEN)
+
+
+def prompt_chars(text: str) -> int:
+    """Return a text's characters as a prompt counts them: in its compact JSON, quotes left out.
+
+    Args:
+        text: The text.
+
+    Returns:
+        Its length once escaped: a line break, a tab, a quote or a backslash two characters, another control
+        character six. They add up over a joined text.
+    """
+    return len(compact(text)) - 2
+
+
+def prompt_prefix(text: str, limit: int) -> int:
+    """Return how long the longest start of a text is whose characters, as a prompt counts them, are within a limit.
+
+    Args:
+        text: The text.
+        limit: The most characters, counted by :func:`prompt_chars`.
+
+    Returns:
+        The length of that start, in the text's own characters; 0 for a limit below 1.
+    """
+    low, high = 0, min(len(text), max(0, limit))
+    while low < high:
+        middle = (low + high + 1) // 2
+        if prompt_chars(text[:middle]) <= limit:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def cut_at_paragraph(text: str, limit: int) -> str:
+    """Cut a text to at most ``limit`` characters as a prompt counts them, where a paragraph ends, marking the cut.
+
+    The characters are counted by :func:`prompt_chars`, as the budget counts them: a line break is two, so that a
+    text of many short lines is cut as short as its size in a prompt needs.
+
+    Args:
+        text: The text.
+        limit: The most characters, as a prompt counts them.
+
+    Returns:
+        ``text`` when it is within ``limit``. Else its longest prefix that ends before a blank line (where a
+        paragraph ends) in the last :data:`PARAGRAPH_REACH` of the room the mark leaves, else before its last line
+        break, else anywhere, followed by a line with :data:`~ghostwriter.agent.tools.CUT_MARK`: the whole at most
+        ``limit`` characters. A limit that leaves no room beside the mark cuts the text anywhere, unmarked.
+    """
+    if prompt_chars(text) <= limit:
+        return text
+    mark = "\n" + CUT_MARK
+    room = limit - prompt_chars(mark)
+    if room < 1:
+        return text[: prompt_prefix(text, limit)]
+    end = prompt_prefix(text, room)
+    # A joint that starts by the end of the room: the text before it is within the room too.
+    paragraph = text.rfind("\n\n", 1, end + 2)
+    if paragraph > 0 and prompt_chars(text[:paragraph]) >= (1 - PARAGRAPH_REACH) * room:
+        return text[:paragraph] + mark
+    line = text.rfind("\n", 1, end + 1)
+    while line > 0 and text[line - 1] == "\n":  # the first of a run of line breaks: the text before ends there
+        line -= 1
+    if line > 0:
+        return text[:line] + mark
+    return text[:end] + mark
+
+
+@functools.cache
+def _tags(names: tuple[str, ...]) -> re.Pattern[str]:
+    """Return the pattern of the opening and closing tags of some names, in any case, with anything inside after them.
+
+    A name matches as a whole word, followed by anything up to the tag's end but another tag's bracket: white space,
+    attributes, trailing text, line breaks too.
+
+    Args:
+        names: The tags' names.
+
+    Returns:
+        The compiled pattern.
+    """
+    alternatives = "|".join(re.escape(name) for name in names)
+    return re.compile(rf"<\s*/?\s*(?:{alternatives})\b[^<>]*>", re.IGNORECASE)
+
+
+def strip_tags(text: str, names: Sequence[str]) -> str:
+    """Take every opening or closing tag of the given names out of a text, until none is left.
+
+    A tag is taken out in any case, with white space inside it (``< / Summary >``) and with attributes or any text
+    after its name (``</summary x="y">``, ``</summary foo>``), and again and again until the text stops changing, as
+    taking one out may join the text around it into another (``</sum</summary>mary>``), of the same name or of another.
+
+    Args:
+        text: The text.
+        names: The tags' names, such as ``("summary",)``.
+
+    Returns:
+        The text without those tags.
+    """
+    pattern = _tags(tuple(names))
+    while (stripped := pattern.sub("", text)) != text:
+        text = stripped
+    return text
+
+
+def with_summary(system: str, summary: str | None, *, limit: int | None = None, room: int | None = None) -> str:
+    """Return the system message's text: the system prompt, then the chat's summary in its block.
+
+    The summary is model text, written from the chat's questions and answers, which may quote anything: every
+    ``<summary>`` or ``</summary>`` tag in it, in any case and with white space, attributes or text inside, is taken out
+    first, again and again until none is left (:func:`strip_tags`), so that nothing in it closes the block early and
+    reads as system text outside it. Its block follows from its shape, judged whole before any cut, so that every stored
+    summary is judged the same way: only a summary of the two sections the summariser is asked for
+    (:func:`~ghostwriter.agent.summary.summary_sections`) goes in :data:`~ghostwriter.agent.prompt.SUMMARY_BLOCK`,
+    whose first section binds as the user's messages do; any other in
+    :data:`~ghostwriter.agent.prompt.SUMMARY_RECORD_BLOCK`, a record alone. The text is sent as it is either way, or cut
+    at a paragraph (:func:`cut_at_paragraph`) to the smaller of ``limit`` and what ``room`` leaves beside its block.
+
+    Args:
+        system: The system prompt.
+        summary: The chat's summary; ``None``, empty, white space or delimiters alone for none.
+        limit: The most characters of the summary, as a prompt counts them (:func:`prompt_chars`); ``None`` for no
+            such limit.
+        room: The most characters, as a prompt counts them, the summary may add to the system message: its text, its
+            block and the blank line before it; ``None`` for no such bound.
+
+    Returns:
+        ``system`` without a summary, or when nothing of it is left once it is cut; else ``system``, a blank line and
+        the summary's block holding the summary, its delimiters taken out.
+    """
+    # The summary module reads this one's turns, so its shape is read here, once both are loaded.
+    from ghostwriter.agent.summary import summary_sections
+
+    text = strip_tags("" if summary is None else summary, (SUMMARY_TAG,))
+    if not text.strip():
+        return system
+    block = SUMMARY_BLOCK if summary_sections(text) is not None else SUMMARY_RECORD_BLOCK
+    limits = [] if limit is None else [limit]
+    if room is not None:
+        limits.append(room - prompt_chars("\n\n" + block.format(summary="")))
+    if limits:
+        text = cut_at_paragraph(text, min(limits))
+        if not text.removesuffix("\n" + CUT_MARK).strip():
+            return system
+    return f"{system}\n\n{block.format(summary=text)}"
 
 
 def user_content(
@@ -436,7 +641,12 @@ def _question(turn: PastTurn, mode: ReplayMode, images: ImageBudget | None, *, v
 
 
 def _replayed(
-    turn: PastTurn, *, mode: ReplayMode = "none", images: ImageBudget | None = None, view: bool = True
+    turn: PastTurn,
+    *,
+    mode: ReplayMode = "none",
+    images: ImageBudget | None = None,
+    view: bool = True,
+    bare: bool = False,
 ) -> list[dict[str, Any]]:
     """Return an earlier turn as the messages that replay it.
 
@@ -445,12 +655,13 @@ def _replayed(
         mode: How its question's images are replayed (:func:`_question`).
         images: What images cost.
         view: Whether the round offers ``view_file``.
+        bare: Whether its tool rounds are left out.
 
     Returns:
-        Its question, each round's calls and results, and its answer.
+        Its question, each round's calls and results unless ``bare``, and its answer.
     """
     messages: list[dict[str, Any]] = [_question(turn, mode, images, view=view)]
-    for calls in turn.rounds:
+    for calls in () if bare else turn.rounds:
         messages.append(
             {
                 "role": "assistant",
@@ -474,6 +685,44 @@ def _replayed(
         )
     messages.append({"role": "assistant", "content": turn.answer})
     return messages
+
+
+def _base(turn: PastTurn, images: ImageBudget | None) -> _Form:
+    """Return the form an earlier turn takes least room in: bare, a note per picture while the round sees.
+
+    Args:
+        turn: The turn.
+        images: What images cost, or ``None`` when the round sends none.
+
+    Returns:
+        Bare with ``notes`` when the round sees and the question attached pictures; else bare, its text alone.
+    """
+    return (True, "notes") if images is not None and turn.images else (True, "none")
+
+
+def _richer(turn: PastTurn, images: ImageBudget | None) -> list[_Form]:
+    """Return the forms an earlier turn may be raised to from its base form, richest first.
+
+    Args:
+        turn: The turn.
+        images: What images cost, or ``None`` when the round sends none.
+
+    Returns:
+        While the round sees and the question attached pictures: whole with images, whole with notes, bare with
+        images; else whole. A turn without rounds is the same bare and whole, so only the first form of each
+        replay is kept, and none that replays as the base form does.
+    """
+    pictured = images is not None and bool(turn.images)
+    forms: list[_Form] = [(False, "images"), (False, "notes"), (True, "images")] if pictured else [(False, "none")]
+    if turn.rounds:
+        return forms
+    seen = {_base(turn, images)[1]}
+    richer: list[_Form] = []
+    for form in forms:
+        if form[1] not in seen:
+            seen.add(form[1])
+            richer.append(form)
+    return richer
 
 
 def continuation(this: PastTurn, *, instruct: bool) -> list[dict[str, Any]]:
@@ -582,6 +831,49 @@ class _Size:
         text = math.ceil((2 + self.chars + chars + max(0, count - 1)) / CHARS_PER_TOKEN)
         return text + self.image_tokens + image_tokens
 
+    def left(self, budget: int) -> int:
+        """Return the characters that may still go into the messages counted, within a budget.
+
+        Args:
+            budget: The tokens the messages counted may take.
+
+        Returns:
+            The most characters, as a prompt counts them, that one of the messages may grow by while
+            :meth:`tokens` stays within ``budget``; below 0 when it is over already.
+        """
+        return (budget - self.image_tokens) * CHARS_PER_TOKEN - (2 + self.chars + max(0, self.count - 1))
+
+    def fits(self, piece: "_Piece", *, budget: int, cap: int | None, instead: "_Piece | None" = None) -> bool:
+        """Tell whether messages fit beside those counted, in place of others counted.
+
+        Args:
+            piece: The messages, not counted.
+            budget: The tokens the messages counted may take.
+            cap: The most images they may carry, or ``None`` for no cap.
+            instead: Messages counted that ``piece`` takes the place of, or ``None``.
+
+        Returns:
+            Whether the tokens stay within ``budget`` and the images within ``cap``.
+        """
+        more, chars, image_tokens, count = len(piece.messages), piece.chars, piece.image_tokens, piece.images
+        if instead is not None:
+            more, chars = more - len(instead.messages), chars - instead.chars
+            image_tokens, count = image_tokens - instead.image_tokens, count - instead.images
+        tokens = self.tokens(more=more, chars=chars, image_tokens=image_tokens)
+        return tokens <= budget and (cap is None or self.images + count <= cap)
+
+    def add(self, piece: "_Piece", *, sign: int = 1) -> None:
+        """Count messages in, or out with a ``sign`` of -1.
+
+        Args:
+            piece: The messages, measured.
+            sign: 1 to count them in, -1 to count them out.
+        """
+        self.count += sign * len(piece.messages)
+        self.chars += sign * piece.chars
+        self.image_tokens += sign * piece.image_tokens
+        self.images += sign * piece.images
+
     def replace(self, message: dict[str, Any], index: int, part: dict[str, Any]) -> None:
         """Put a part in place of one of a counted message's parts, keeping the counts in step.
 
@@ -598,22 +890,135 @@ class _Size:
         self.images += now[2] - images
 
 
+@dataclass(frozen=True)
+class _Piece:
+    """An earlier turn's messages in one form, and what they measure (:meth:`_Size.measure`).
+
+    Attributes:
+        messages: The messages.
+        chars: Their characters, each ref as its label.
+        image_tokens: Their images' tokens.
+        images: Their images.
+        form: The form they replay the turn in.
+    """
+
+    messages: list[dict[str, Any]]
+    chars: int
+    image_tokens: int
+    images: int
+    form: _Form
+
+    @classmethod
+    def of(cls, turn: PastTurn, form: _Form, size: _Size, *, images: ImageBudget | None, view: bool) -> "_Piece":
+        """Replay an earlier turn in a form and measure it.
+
+        Args:
+            turn: The turn.
+            form: Whether it is bare, and how its question's pictures go.
+            size: What measures the messages.
+            images: What images cost.
+            view: Whether the round offers ``view_file``.
+
+        Returns:
+            Its messages and their measure.
+        """
+        messages = _replayed(turn, bare=form[0], mode=form[1], images=images, view=view)
+        chars, image_tokens, count = size.total(messages)
+        return cls(messages, chars, image_tokens, count, form)
+
+
+def _replay(
+    size: _Size, past: Sequence[PastTurn], *, budget: int, images: ImageBudget | None, view: bool
+) -> list[tuple[PastTurn, _Piece]]:
+    """Take the earlier turns that fit beside the messages counted, each in the richest form there is room for.
+
+    Pass A takes each turn, newest first, in its base form (:func:`_base`) while it fits the budget and the image
+    cap, and stops at the first that does not: the replay is a run of the newest turns. Pass B raises each turn
+    taken, newest first, to the richest form (:func:`_richer`) whose extra size still fits; one that cannot be
+    raised stays as it is, and older turns are still tried.
+
+    Args:
+        size: The count of the messages the round holds so far; the turns taken are counted in.
+        past: The earlier turns, oldest first.
+        budget: The tokens the messages may take, the tool schemas' left out.
+        images: What images cost and how many a request carries; ``None`` when the round sends none.
+        view: Whether the round offers ``view_file``.
+
+    Returns:
+        The turns taken, newest first, each with its messages in the form it is sent in.
+    """
+    cap = None if images is None else images.max_images
+    taken: list[tuple[PastTurn, _Piece]] = []
+    for turn in reversed(past):
+        piece = _Piece.of(turn, _base(turn, images), size, images=images, view=view)
+        if not size.fits(piece, budget=budget, cap=cap):
+            break
+        size.add(piece)
+        taken.append((turn, piece))
+    for index, (turn, piece) in enumerate(taken):
+        for form in _richer(turn, images):
+            raised = _Piece.of(turn, form, size, images=images, view=view)
+            if size.fits(raised, budget=budget, cap=cap, instead=piece):
+                size.add(piece, sign=-1)
+                size.add(raised)
+                taken[index] = (turn, raised)
+                break
+    return taken
+
+
+def messages_tokens(messages: Sequence[Mapping[str, Any]], images: ImageBudget | None) -> int:
+    """Return the tokens of messages as :func:`fit` counts them.
+
+    Args:
+        messages: The messages.
+        images: What an image costs, which counts each image ref; ``None`` while the round sends none.
+
+    Returns:
+        Their compact JSON's characters over ``CHARS_PER_TOKEN``, rounded up, each ref as its label, plus the
+        refs' estimates.
+    """
+    return _Size(messages, images).tokens()
+
+
+def base_tokens(turn: PastTurn, images: ImageBudget | None) -> int:
+    """Return the tokens of an earlier turn in its base form, alone: bare, a note per picture while the round sees.
+
+    Args:
+        turn: The turn.
+        images: What an image costs, or ``None`` while the round sends none.
+
+    Returns:
+        The tokens of its messages as :func:`messages_tokens` counts them.
+    """
+    bare, mode = _base(turn, images)
+    return messages_tokens(_replayed(turn, bare=bare, mode=mode, images=images), images)
+
+
 @dataclass
 class FitReport:
-    """How many earlier turns a round's messages replay, as :func:`fit` fills it.
+    """How many earlier turns a round's messages replay, and how many bare, as :func:`fit` fills it.
 
     Attributes:
         past_turns: The earlier turns there were.
         replayed_turns: Those replayed, the newest of them.
+        thinned_turns: Those replayed that have tool rounds, sent without them.
+        summary_cut: Whether the chat's summary was cut for the round, or left out of it.
     """
 
     past_turns: int = 0
     replayed_turns: int = 0
+    thinned_turns: int = 0
+    summary_cut: bool = False
 
     @property
     def trimmed(self) -> bool:
-        """Whether earlier turns were left out."""
-        return self.replayed_turns < self.past_turns
+        """Whether earlier turns were left out, or the summary of those before them was not sent whole."""
+        return self.replayed_turns < self.past_turns or self.summary_cut
+
+    @property
+    def thinned(self) -> bool:
+        """Whether earlier turns were sent without their tool rounds."""
+        return self.thinned_turns > 0
 
 
 def fit(
@@ -626,12 +1031,14 @@ def fit(
     images: ImageBudget | None = None,
     view: bool = True,
     report: FitReport | None = None,
+    summary: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return the messages of a round, within the budget as far as the current turn allows.
 
-    A report, when given, is filled once the replay ends: how many earlier turns there were and how many
-    were replayed. It changes nothing of the messages. The loop gives one to the message's first round only,
-    and its try without images, whose trim is the chat's (``context_trimmed``).
+    A report, when given, is filled once the replay ends: how many earlier turns there were, how many
+    were replayed, how many of those were sent bare, and whether the summary was cut or left out. It changes nothing
+    of the messages. The loop gives one to every round, and to its try without images, and tells the first trim and
+    the first thinning of an answer (``context_trimmed``, ``context_thinned``).
 
     Args:
         system: The system prompt.
@@ -643,7 +1050,12 @@ def fit(
         images: What an image costs and how many a request carries; ``None`` when the model is
             sent no images, and earlier turns are replayed as their text.
         view: Whether the round offers ``view_file``; without it no note names the tool.
-        report: Filled with the earlier turns there were and those replayed; ``None`` for none.
+        report: Filled with the earlier turns there were, those replayed and those thinned, and whether the summary
+            was cut; ``None`` for none.
+        summary: The chat's summary, which the system message carries after the system prompt
+            (:func:`with_summary`), cut at a paragraph to the smaller of ``SUMMARY_BUDGET_SHARE`` of the budget and
+            the room the system prompt, the tool schemas and the current turn, as given, leave; left out when nothing
+            of it fits. ``None`` for none.
 
     Returns:
         The system message, the earlier turns that fit, and the current turn, in order; their
@@ -657,6 +1069,16 @@ def fit(
     fixed = estimate_tokens(tools) if tools else 0
     kept: list[dict[str, Any]] = [{"role": "system", "content": system}, *(_copied(m) for m in current)]
     size = _Size(kept, images)
+    # The summary takes a quarter of the budget at most, and never more than the system prompt, the tools and the
+    # current turn leave: it never takes a request over the budget, nor makes the current turn give way.
+    share = int(budget * SUMMARY_BUDGET_SHARE) * CHARS_PER_TOKEN
+    head = with_summary(system, summary, limit=share, room=size.left(budget - fixed))
+    if report is not None:
+        report.summary_cut = head != with_summary(system, summary)
+    if head != system:
+        summarised = {"role": "system", "content": head}
+        size.chars += len(compact(summarised)) - len(compact(kept[0]))
+        kept[0] = summarised
 
     def over() -> bool:
         return size.tokens() + fixed > budget or (images is not None and size.images > images.max_images)
@@ -712,28 +1134,11 @@ def fit(
         clear(latest)
     if size.tokens() + fixed > budget:
         logger.warning("The current turn alone is over the prompt budget: about {} tokens", size.tokens() + fixed)
-    replayed: list[dict[str, Any]] = []
-    taken = 0
-    for turn in reversed(past):
-        modes: tuple[ReplayMode, ...] = ("none",) if images is None or not turn.images else ("images", "notes")
-        for mode in modes:
-            messages = _replayed(turn, mode=mode, images=images, view=view)
-            chars, image_tokens, count = size.total(messages)
-            if size.tokens(more=len(messages), chars=chars, image_tokens=image_tokens) + fixed > budget:
-                continue
-            if mode == "images" and images is not None and size.images + count > images.max_images:
-                continue
-            size.count += len(messages)
-            size.chars += chars
-            size.image_tokens += image_tokens
-            size.images += count
-            replayed[:0] = messages
-            taken += 1
-            break
-        else:
-            break
+    taken = _replay(size, past, budget=budget - fixed, images=images, view=view)
     if report is not None:
-        report.past_turns, report.replayed_turns = len(past), taken
+        report.past_turns, report.replayed_turns = len(past), len(taken)
+        report.thinned_turns = sum(1 for turn, piece in taken if turn.rounds and piece.form[0])
+    replayed = [message for _, piece in reversed(taken) for message in piece.messages]
     return [kept[0], *replayed, *kept[1:]]
 
 
@@ -743,29 +1148,32 @@ def next_prompt_tokens(
     past: Sequence[PastTurn],
     *,
     images: ImageBudget | None = None,
+    summary: str | None = None,
 ) -> int:
     """Estimate the tokens the prompt of the next message starts with.
 
-    The system message and every turn as :func:`fit` replays one, sized as :func:`fit` sizes its messages, plus the
-    tool schemas. Nothing is left out for a budget or an image cap: the estimate counts what could no longer be
-    sent, so that a chat past its budget shows as past it.
+    The system message with the whole summary, and every turn in its base form (bare, a note per picture while the
+    turn sees), sized as :func:`fit` sizes its messages, plus the tool schemas. A turn's tool rounds and its
+    pictures are never counted, as thinning drops them before any turn is left out. Nothing is left out for a
+    budget or an image cap: a chat past its budget shows as past it, which is where the next message summarises.
 
     Args:
         system: The system prompt.
         tools: The tool schemas the next round is offered; none counts none.
         past: The turns, oldest first, the one just finished the last of them.
-        images: What an image costs when the turn sees, which counts the pictures a question attached; ``None``
+        images: What an image costs when the turn sees, which turns a question's pictures into notes; ``None``
             when it does not, and every turn counts as its text.
+        summary: The chat's summary, counted whole in the system message (:func:`with_summary`); ``None`` for none.
 
     Returns:
         The estimated tokens.
     """
-    messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
+    messages: list[dict[str, Any]] = [{"role": "system", "content": with_summary(system, summary)}]
     for turn in past:
-        mode: ReplayMode = "images" if images is not None and turn.images else "none"
-        messages.extend(_replayed(turn, mode=mode, images=images))
+        bare, mode = _base(turn, images)
+        messages.extend(_replayed(turn, bare=bare, mode=mode, images=images))
     fixed = estimate_tokens(tools) if tools else 0
-    return _Size(messages, images).tokens() + fixed
+    return messages_tokens(messages, images) + fixed
 
 
 def finished_turn(

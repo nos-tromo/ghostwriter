@@ -35,6 +35,7 @@ CHAT_DAYS_ENV: Final = "GHOSTWRITER_CHAT_RETENTION_DAYS"
 SPEECH_INPUT_ENV: Final = "GHOSTWRITER_SPEECH_INPUT"
 CONTEXT_TOKENS_ENV: Final = "GHOSTWRITER_CONTEXT_TOKENS"
 VISION_ENV: Final = "GHOSTWRITER_VISION"
+SUMMARY_ENV: Final = "GHOSTWRITER_SUMMARY"
 MAX_IMAGES_ENV: Final = "GHOSTWRITER_MAX_IMAGES"
 IMAGE_TOKENS_ENV: Final = "GHOSTWRITER_IMAGE_CONTEXT_TOKENS"
 REQUIRE_PURPOSE_ENV: Final = "AUDIT_REQUIRE_PURPOSE"
@@ -74,6 +75,8 @@ class Settings:
             the images workbench's tools return.
         max_images: The most images one request carries.
         image_tokens: The fixed cost of one image, in tokens; ``None`` counts it by its pixels.
+        summary: Whether a chat that outgrows the context has its oldest turns summarised at Send;
+            ``False`` leaves them out, as before 0.8.
         whisper_model: The speech-to-text model.
         workbench_api_base: workbench's base URL, without a trailing ``/``.
         workbench_api_key: Ghostwriter's key at workbench; ``None`` switches
@@ -103,6 +106,7 @@ class Settings:
     vision: bool
     max_images: int
     image_tokens: int | None
+    summary: bool
     whisper_model: str
     workbench_api_base: str
     workbench_api_key: str | None = field(repr=False)
@@ -387,6 +391,24 @@ def _vision(environ: Mapping[str, str]) -> bool:
     return raw == "on"
 
 
+def _summary(environ: Mapping[str, str]) -> bool:
+    """Return whether summaries are on.
+
+    Args:
+        environ: The environment.
+
+    Returns:
+        ``True`` for ``on`` (the default), ``False`` for ``off``.
+
+    Raises:
+        ValueError: For any other value.
+    """
+    raw = (_get(environ, SUMMARY_ENV) or "on").lower()
+    if raw not in ("on", "off"):
+        raise ValueError(f"{SUMMARY_ENV} must be on or off.")
+    return raw == "on"
+
+
 def _max_images(environ: Mapping[str, str]) -> int:
     """Return the most images one request carries.
 
@@ -534,6 +556,7 @@ def load_settings(environ: Mapping[str, str] = os.environ) -> Settings:
         vision=_vision(environ),
         max_images=_max_images(environ),
         image_tokens=_image_tokens(environ),
+        summary=_summary(environ),
         whisper_model=_get(environ, "WHISPER_MODEL") or "openai/whisper-large-v3",
         workbench_api_base=_base(environ, "WORKBENCH_API_BASE", "http://workbench-api:8000"),
         workbench_api_key=_secret(environ, WORKBENCH_KEY_ENV),

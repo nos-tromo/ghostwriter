@@ -27,6 +27,8 @@ export interface DraftAnswer {
   notices: NoticeOut[]
   /** The answer's reasoning switch: until its first token, the model is thinking. */
   reasoning: boolean
+  /** Whether the server is summarising earlier turns, before the answer begins. */
+  summarising: boolean
 }
 
 /** Why the last answer ended early (`answer`, an `error` frame or a stream cut
@@ -90,6 +92,8 @@ const NOTICE_CODES: ReadonlySet<string> = new Set<NoticeCode>([
   'document_unread',
   'images_dropped',
   'context_trimmed',
+  'context_thinned',
+  'reasoning_no_room',
   'tools_unavailable',
 ])
 
@@ -120,6 +124,11 @@ function applyFrame(draft: DraftAnswer, event: string, data: unknown): DraftAnsw
       if (typeof notice?.code !== 'string' || !NOTICE_CODES.has(notice.code)) return draft
       if (draft.notices.some((known) => sameNotice(known, notice))) return draft
       return { ...draft, notices: [...draft.notices, notice] }
+    }
+    case 'status': {
+      const state = (data as { state?: unknown } | null)?.state
+      if (state !== 'summarising' && state !== 'answering') return draft
+      return { ...draft, summarising: state === 'summarising' }
     }
     case 'error': {
       const code = (data as { code?: unknown } | null)?.code
@@ -218,9 +227,10 @@ export class ChatStreams {
           // It is cut no longer once it goes on; the round ends by telling so again if it is.
           notices: (onward.notices ?? []).filter((notice) => notice.code !== 'answer_cut'),
           reasoning: false,
+          summarising: false,
           error: null,
         }
-      : { text: '', steps: [], results: [], error: null, notices: [], reasoning: 'reasoning' in body && body.reasoning === true }
+      : { text: '', steps: [], results: [], error: null, notices: [], reasoning: 'reasoning' in body && body.reasoning === true, summarising: false }
     const entry: Live = { controller, state: { ...IDLE, streaming: true, draft, pendingUser } }
     this.live.set(chatId, entry)
     this.ended.delete(chatId)

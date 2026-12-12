@@ -122,7 +122,13 @@ def test_new_rename_and_list(client: TestClient) -> None:
     assert renamed.status_code == 200 and renamed.json()["title"] == "Q3 Zahlen"
     assert _ids(client) == [first["id"], second]
     detail = client.get(f"/api/chats/{first['id']}", headers=as_user())
-    assert detail.json() == {"chat": renamed.json(), "messages": [], "pending_attachments": [], "answering": False}
+    assert detail.json() == {
+        "chat": renamed.json(),
+        "messages": [],
+        "pending_attachments": [],
+        "answering": False,
+        "summary": None,
+    }
 
 
 @pytest.mark.parametrize("title", ["", "   ", "x" * 201])
@@ -415,3 +421,21 @@ def test_of_many_threads_one_begins_the_turn() -> None:
     for thread in threads:
         thread.join()
     assert sum(event is not None for event in got) == 1
+
+
+def test_the_chat_read_serves_its_summary(client: TestClient) -> None:
+    """The chat read holds the chat's summary, and ``null`` while it has none."""
+    cid = _new(client)
+    assert client.get(f"/api/chats/{cid}", headers=as_user()).json()["summary"] is None
+    store = _state(client).store
+    store.add_user_message("user-a", cid, "Wie viele Paletten?", [])
+    answer = store.start_assistant_message(cid)
+    store.finish_assistant_message(answer, "40.")
+    made = store.set_summary(cid, through=answer, content="Lager 7 hat 40 Paletten.", turns=1)
+    served = client.get(f"/api/chats/{cid}", headers=as_user()).json()["summary"]
+    assert served == {
+        "through": answer,
+        "content": "Lager 7 hat 40 Paletten.",
+        "turns": 1,
+        "created_at": made.created_at.isoformat().replace("+00:00", "Z"),
+    }

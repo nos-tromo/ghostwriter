@@ -6,6 +6,7 @@
 | Tool contents (a step's arguments and result) and table previews | `WORKBENCH_RETENTION_DAYS` (7), or less: never past a file they may come from | read as expired at once; the daily sweep empties them |
 | An attachment's manifest (its page count, the pages without text, the sizes of its renders; a clip's length, frame count and whether it has a transcript) and a document's measure (its count and unit, the characters of a full read, whether the count was capped) | `WORKBENCH_RETENTION_DAYS` (7) after the attachment was made | the daily sweep empties them; the attachment itself stays with its chat, and its measure's state with it |
 | An answer's notices about a file (`document_partial`, `document_unread`: the file's id, how much of it was read, of how much, in which unit) | `WORKBENCH_RETENTION_DAYS` (7) after the answer was made, or less: never past a file it may come from | read as the bare code at once; the daily sweep strips them to their codes. The answer, the codes and its estimate of the next prompt stay with the chat |
+| A chat's summary (`summaries`: the text, the message it ends at, how many turns it covers) | with its chat; no deadline of its own: it is made of questions, answers and the names and paths of files, which the chat keeps for its life, and the sweep's dry run selects nothing from it | goes with the chat, by cascade |
 | The files, and the renders workbench made of them (a clip's transcript and frames are derived files of the clip) | 7 days, in workbench | workbench's own retention; here their cards read "expired" and a download or a preview answers 410 |
 | A clip's copy at Nextext, and what Nextext made of it | one job: until its transcript and frames are in workbench, it failed, or `NEXTEXT_TIMEOUT` (900 s) is spent; a job still running then keeps the upload at Nextext until its pipeline ends | Ghostwriter deletes the job at once; one whose delete failed goes 4 minutes later, one a crash left at the next start, or with the daily sweep |
 
@@ -64,9 +65,9 @@ answer. A changed file period moves it at the next start, as it moves a step's, 
 Past it the answer is served the bare code, which says "A document was read only in part" or "An attachment was not
 read for this answer", with neither the file's name nor a number, and the sweep strips the stored notice to its code.
 The name is never stored: it is read from the chat's attachment row while the details are served. The answer, the
-codes (`answer_cut`, `images_dropped`, `context_trimmed` and `tools_unavailable` hold no file or number, and so no
-deadline) and the estimate of the next prompt, an integer, stay with the chat until its own period ends. A notice is
-a code, an id and counts, never content.
+codes (`answer_cut`, `images_dropped`, `context_trimmed`, `context_thinned`, `reasoning_no_room` and
+`tools_unavailable` hold no file or number, and so no deadline) and the estimate of the next prompt, an integer, stay
+with the chat until its own period ends. A notice is a code, an id and counts, never content.
 
 ## The delete order
 

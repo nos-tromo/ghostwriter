@@ -33,9 +33,11 @@ from ghostwriter.agent.limits import (
     BUSY_RETRY_S,
     HISTORY_RESULT_CHARS,
     MAX_ANSWER_TOKENS,
+    MAX_SUMMARY_PASSES,
     PROMPT_TOKENS,
     REASONING_ANSWER_TOKENS,
     REASONING_PROMPT_TOKENS,
+    SUMMARY_TOKENS,
     prompt_tokens,
 )
 from ghostwriter.agent.loop import (
@@ -46,6 +48,7 @@ from ghostwriter.agent.loop import (
     ErrorEvent,
     NoticeEvent,
     ResultEvent,
+    StatusEvent,
     StepEvent,
     TokenEvent,
     Turn,
@@ -64,12 +67,14 @@ from ghostwriter.agent.prompt import (
     UNREACHABLE,
     VISION,
 )
+from ghostwriter.agent.summary import pass_batches
 from ghostwriter.agent.tools import cut
 from ghostwriter.config import Settings
 from ghostwriter.db import init_db, make_engine
 from ghostwriter.inference import CONTINUE_BODY, ModelClient
 from ghostwriter.models import Message
 from ghostwriter.nextext import NextextClient, NextextHealth
+from ghostwriter.schemas import SummaryOut
 from ghostwriter.store import ChatStore
 from ghostwriter.utils.audit_event import AuditWriteError
 from ghostwriter.vision import Vision
@@ -93,9 +98,11 @@ from tests.fakes import (
     FakeWorkbench,
     RecordingAudit,
     Round,
+    bare,
     call_chunk,
     contract_tools,
     finish_chunk,
+    reasoning_chunk,
     stock_manifest,
     text_chunk,
     usage_chunk,
@@ -211,6 +218,7 @@ class LoopEnv:
         today: The store's time of day.
         engine: The database, for what the store keeps as it is stored.
         answer_id: The answer the last run wrote.
+        loop: The loop every :meth:`run` answers with, as one process's loop does; ``None`` builds one per run.
     """
 
     settings: Settings
@@ -223,6 +231,7 @@ class LoopEnv:
     today: StoreClock
     engine: Engine
     answer_id: str = ""
+    loop: AgentLoop | None = None
 
     def run(
         self,
@@ -276,7 +285,7 @@ class LoopEnv:
             ids.append(attachment.id)
         user = self.store.add_user_message("user-a", CHAT, content, ids)
         self.answer_id = self.store.start_assistant_message(CHAT)
-        loop = self._loop(
+        loop = self.loop or self._loop(
             self.settings, chosen if isinstance(chosen, FakeWorkbench) else None, vision=vision, media=media
         )
         headers = {"X-Request-ID": "req-0001"}
@@ -906,15 +915,20 @@ def test_a_last_round_at_its_cap_without_text_is_an_answer_cut(loop_env: LoopEnv
 
 
 def test_each_round_and_each_call_not_sent_is_logged(loop_env: LoopEnv) -> None:
-    """Each round logs its end, time, calls and tokens; a refused call its place, its reason and the tool."""
+    """Each round logs its end, time, calls and tokens, its prompt's too, counted and estimated; a refused call why."""
     with _logged() as lines:
         loop_env.run(
             [*_calls("[1]"), usage_chunk(900, 40, "served-model")],
             [text_chunk("Summe: 42"), usage_chunk(900, 12, "served-model")],
         )
-    assert ("INFO", "Model round 1 ended at 0 s: None, 1 calls, 40 output tokens") in lines
+    ended = [line for level, line in lines if level == "INFO" and line.startswith("Model round")]
+    counted = r"; prompt 900 tokens, estimated (\d+)"
+    first = re.fullmatch(r"Model round 1 ended at 0 s: None, 1 calls, 40 output tokens" + counted, ended[0])
+    second = re.fullmatch(r"Model round 2 ended at 0 s: None, 0 calls, 12 output tokens" + counted, ended[1])
+    assert first is not None and second is not None and len(ended) == 2
+    # The estimate is of the request as it was fitted: the second round holds the first one's call and its result.
+    assert 0 < int(first.group(1)) < int(second.group(1))
     assert ("INFO", "Call 1 of round 1 not sent: bad_arguments (read_document)") in lines
-    assert ("INFO", "Model round 2 ended at 0 s: None, 0 calls, 12 output tokens") in lines
 
 
 def test_tools_stop_at_the_wall_time(loop_env: LoopEnv) -> None:
@@ -1370,12 +1384,12 @@ def test_a_finished_turn_matches_what_the_loop_stored(loop_env: LoopEnv) -> None
     [stored, *_] = loop_env.store.past_turns(CHAT, before_position=10**6)
     current = loop_env.sent(2)[1:]
     assert [m["role"] for m in current] == ["user", "assistant", "tool"]
-    assert stored[-1] == finished_turn("Summe der Spalte B", (), current, "Summe: 42")
+    assert bare(stored[-1]) == finished_turn("Summe der Spalte B", (), current, "Summe: 42")
     assert len(stored[-1].rounds) == 1
 
 
-def test_a_picture_is_counted_when_the_turn_saw(loop_env: LoopEnv) -> None:
-    """A turn that saw its picture estimates the next prompt with the picture, at its cost."""
+def test_a_picture_counts_as_its_note_when_the_turn_saw(loop_env: LoopEnv) -> None:
+    """A turn that saw its picture estimates the next prompt with the picture's note, as its base form sends it."""
     loop_env.settings = dataclasses.replace(loop_env.settings, image_tokens=280)
     loop_env.run([text_chunk("Ein Hafen.")], content="Was zeigt das Bild?", vision=True, attach=[_photo()])
     images = ImageBudget(280, loop_env.settings.max_images)
@@ -1383,7 +1397,8 @@ def test_a_picture_is_counted_when_the_turn_saw(loop_env: LoopEnv) -> None:
     assert _stored_estimate(loop_env) == counted
     past, _ = loop_env.store.past_turns(CHAT, before_position=10**6, seen=True)
     call = loop_env.fake.calls[-1]
-    assert counted >= next_prompt_tokens(call["messages"][0]["content"], call["tools"], past) + 280
+    without_note = next_prompt_tokens(call["messages"][0]["content"], call["tools"], past)
+    assert without_note < counted < without_note + 280
 
 
 def test_after_a_refusal_the_estimate_is_of_the_offer_without_sight(loop_env: LoopEnv) -> None:
@@ -2382,6 +2397,27 @@ def test_a_continuation_cut_again_keeps_answer_cut(loop_env: LoopEnv, ending: li
     assert loop_env.stored() == "Kapitel 1 … und weiter …" and loop_env.notices() == [{"code": "answer_cut"}]
 
 
+@pytest.mark.parametrize(
+    "silent",
+    [
+        [finish_chunk("stop"), usage_chunk(900, 0, "served-model")],
+        [text_chunk(" \n"), finish_chunk("stop"), usage_chunk(900, 1, "served-model")],
+        [call_chunk(0, "call_0", "read_document", READ_SALES), finish_chunk("tool_calls")],
+    ],
+    ids=["nothing", "white-space", "a-stray-call"],
+)
+def test_a_continuation_without_text_keeps_answer_cut(loop_env: LoopEnv, silent: Round) -> None:
+    """A continuation that ends cleanly but wrote nothing leaves the answer as cut as it was: told, and continuable.
+
+    It is no model error: the answer has its text. A later continuation that writes ends the cut as ever.
+    """
+    loop_env.run(CUT)
+    events = loop_env.go_on(silent)
+    assert [event for event in events if not isinstance(event, TokenEvent)] == [NoticeEvent("answer_cut")]
+    assert loop_env.stored().rstrip() == "Kapitel 1 … und" and loop_env.notices() == [{"code": "answer_cut"}]
+    assert loop_env.go_on(GO_ON)[-1] == TokenEvent(" weiter.") and loop_env.notices() == []
+
+
 def test_a_clean_continuation_keeps_the_other_notices(loop_env: LoopEnv) -> None:
     """Continue recomputes only ``answer_cut``: the unread notes stay, with their details, and no notice is told."""
     loop_env.run(CUT, attach=[_notes()])
@@ -2579,3 +2615,612 @@ def test_a_round_refused_again_without_required_is_the_model_error(loop_env: Loo
     events = loop_env.run(_refused(), _refused(), attach=[_notes()])
     assert _choices(loop_env) == ["required", "auto"]
     assert events[-1] == ErrorEvent("model", "The model did not answer.")
+
+
+# --- the chat's summary: the oldest turns folded at Send, before the first round -------------------------------------
+
+SUMMARY = "## Wünsche\nAntworten auf Deutsch.\n\n## Protokoll\nLager 7 hat 40 Paletten."
+SUMMARISED: Round = [text_chunk(SUMMARY), usage_chunk(30_000, 40, "served-model")]
+OPENED = [StatusEvent("summarising"), StatusEvent("answering")]
+#: An answer of about 20,000 tokens: alone, it is more than half the room of a round at the default context.
+LONG_ANSWER = "Übersicht " * 6_000
+
+
+def _summaries_on(env: LoopEnv, **overrides: Any) -> None:
+    """Turn summaries on for the env's next runs, with any other settings."""
+    env.settings = dataclasses.replace(env.settings, summary=True, **overrides)
+
+
+def _chat_of(env: LoopEnv, turns: int, *, first: int = 0, answer: str = "Übersicht " * 400) -> list[str]:
+    """Store earlier turns as the trim test does, about 2,800 tokens each, and return their answers' ids.
+
+    Args:
+        env: The chat.
+        turns: How many.
+        first: The number the first question starts with.
+        answer: Each answer's text.
+
+    Returns:
+        The answers' ids, oldest first.
+    """
+    answers: list[str] = []
+    for n in range(first, first + turns):
+        env.store.add_user_message("user-a", CHAT, f"{n}: " + "Größe " * 700, [])
+        answers.append(env.store.start_assistant_message(CHAT))
+        env.store.finish_assistant_message(answers[-1], answer)
+    return answers
+
+
+def _told(call: dict[str, Any]) -> str:
+    """Return everything a call's messages hold, as one text."""
+    return json.dumps(call["messages"], ensure_ascii=False)
+
+
+def _asked_first(messages: list[dict[str, Any]]) -> list[str]:
+    """Return what each user message of a round starts with: an earlier question's number, or the question."""
+    return [m["content"].split(":")[0] for m in messages if m["role"] == "user"]
+
+
+def test_a_chat_that_would_lose_turns_is_summarised_before_the_first_round(loop_env: LoopEnv) -> None:
+    """The oldest turns are folded, recorded and stored, then the first round reads the summary and no trim is told.
+
+    The summariser gets no tool and no thinking, its own token cap, and no tool's arguments or results.
+    """
+    _summaries_on(loop_env)
+    answers = _chat_of(loop_env, 14)
+    loop_env.store.add_step(
+        answers[0],
+        id=str(uuid4()),
+        position=0,
+        round=1,
+        call_id="call_7",
+        tool="read_document",
+        arguments=json.dumps({"path": f"{FOLDER}/lager-4711.xlsx"}),
+        result=json.dumps({"text": "Geheimzahl 4711"}),
+        status="ok",
+    )
+    events = loop_env.run(SUMMARISED, [text_chunk("Summe: 42")])
+    assert events == [*OPENED, TokenEvent("Summe: 42")]
+    summariser, answered = loop_env.fake.calls
+    assert "tools" not in summariser and "tool_choice" not in summariser
+    assert summariser["max_tokens"] == SUMMARY_TOKENS
+    assert summariser["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert "0: Größe" in _told(summariser) and "4711" not in _told(summariser)
+    assert "Lager 7 hat 40 Paletten." in answered["messages"][0]["content"]
+    summary = loop_env.store.summary(CHAT)
+    assert summary is not None and summary.content == SUMMARY
+    assert 0 < summary.turns < 14 and summary.through == answers[summary.turns - 1]
+    assert _asked_first(answered["messages"]) == [*(str(n) for n in range(summary.turns, 14)), "Summe der Spalte B"]
+    assert loop_env.audit.log == [f"summary:1:{summary.turns}:ok", "model:1:ok"]
+    assert loop_env.notices() == []
+
+
+def test_the_newest_turn_stays_verbatim_after_a_summary(loop_env: LoopEnv) -> None:
+    """The turn before the question is never folded, even when it alone keeps the chat over its target."""
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 5)
+    _chat_of(loop_env, 1, first=5, answer=LONG_ANSWER)
+    events = loop_env.run(SUMMARISED, [text_chunk("Summe: 42")])
+    assert events == [*OPENED, TokenEvent("Summe: 42")]
+    summariser = _told(loop_env.fake.calls[0])
+    assert "4: Größe" in summariser and "5: Größe" not in summariser
+    replayed = loop_env.sent(2)
+    assert _asked_first(replayed) == ["5", "Summe der Spalte B"]
+    assert replayed[-2] == {"role": "assistant", "content": LONG_ANSWER}
+    assert replayed[-3]["content"] == "5: " + "Größe " * 700
+    summary = loop_env.store.summary(CHAT)
+    assert summary is not None and summary.turns == 5
+
+
+def test_a_failed_summary_falls_back_to_the_trim(loop_env: LoopEnv, loguru_caplog: pytest.LogCaptureFixture) -> None:
+    """A summary call that fails stores nothing, is recorded as failed, and the message goes on trimmed and told."""
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 14)
+    events = loop_env.run(_router_error(), [text_chunk("Summe: 42")])
+    assert events == [*OPENED, NoticeEvent("context_trimmed"), TokenEvent("Summe: 42")]
+    assert loop_env.store.summary(CHAT) is None
+    assert re.fullmatch(r"summary:1:\d+:error", loop_env.audit.log[0]) and loop_env.audit.log[1:] == ["model:1:ok"]
+    assert loop_env.audit.passes == [None]
+    assert "APIConnectionError" in loguru_caplog.text and "Größe" not in loguru_caplog.text
+    assert EMPTY_PASS not in loguru_caplog.text
+
+
+def test_an_empty_summary_is_not_stored_and_the_chat_is_trimmed(loop_env: LoopEnv) -> None:
+    """A summariser that only thinks writes nothing to keep: the pass is recorded, and the message goes on trimmed."""
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 14)
+    thought: Round = [reasoning_chunk("Ich fasse zusammen."), usage_chunk(30_000, 900, "served-model")]
+    events = loop_env.run(thought, [text_chunk("Summe: 42")])
+    assert events == [*OPENED, NoticeEvent("context_trimmed"), TokenEvent("Summe: 42")]
+    assert loop_env.store.summary(CHAT) is None
+    assert re.fullmatch(r"summary:1:\d+:ok", loop_env.audit.log[0]) and loop_env.audit.log[1:] == ["model:1:ok"]
+
+
+#: What the log says of a pass that ended empty, neither stopped nor failed.
+EMPTY_PASS = "wrote nothing"
+
+
+def test_an_empty_summary_is_logged_once(loop_env: LoopEnv, loguru_caplog: pytest.LogCaptureFixture) -> None:
+    """A pass that ends empty says so once per process, by its number alone: two such passes, one warning.
+
+    A summariser that thinks however it is asked would otherwise cost a silent call per message.
+    """
+    _summaries_on(loop_env)
+    loop_env.loop = loop_env._loop(loop_env.settings, loop_env.workbench)
+    _chat_of(loop_env, 14)
+    thought: Round = [reasoning_chunk("Ich fasse zusammen."), usage_chunk(30_000, 900, "served-model")]
+    trimmed = [*OPENED, NoticeEvent("context_trimmed")]
+    assert loop_env.run(thought, [text_chunk("Summe: 42")]) == [*trimmed, TokenEvent("Summe: 42")]
+    assert loop_env.run(thought, [text_chunk("Summe: 43")], content="Und weiter?") == [
+        *trimmed,
+        TokenEvent("Summe: 43"),
+    ]
+    assert len(loop_env.fake.calls) == 4 and loop_env.store.summary(CHAT) is None
+    warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
+    empty = [warning for warning in warnings if EMPTY_PASS in warning]
+    assert empty == [
+        "Summary pass 1 wrote nothing; the message goes on trimmed. A model that thinks however it is asked "
+        "writes no summary; later empty passes are not logged."
+    ]
+    for absent in ("Größe", "Übersicht", "Ich fasse", "Summe"):
+        assert absent not in loguru_caplog.text
+
+
+def test_a_summary_that_cannot_be_stored_falls_back_to_the_trim(
+    loop_env: LoopEnv, monkeypatch: pytest.MonkeyPatch, loguru_caplog: pytest.LogCaptureFixture
+) -> None:
+    """A pass recorded but not stored ends the passes; the message goes on trimmed, its log naming the error's type."""
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 14)
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("synthetic: the summary is not stored")
+
+    monkeypatch.setattr(loop_env.store, "set_summary", broken)
+    events = loop_env.run(SUMMARISED, [text_chunk("Summe: 42")])
+    assert events == [*OPENED, NoticeEvent("context_trimmed"), TokenEvent("Summe: 42")]
+    assert re.fullmatch(r"summary:1:\d+:ok", loop_env.audit.log[0]) and loop_env.audit.log[1:] == ["model:1:ok"]
+    assert "Lager 7" not in loop_env.sent(2)[0]["content"]
+    assert "RuntimeError" in loguru_caplog.text and "synthetic" not in loguru_caplog.text
+
+
+def test_a_stop_during_the_summary_stores_nothing_and_starts_no_round(
+    loop_env: LoopEnv, loguru_caplog: pytest.LogCaptureFixture
+) -> None:
+    """A stop in the summary's call ends the turn as a stop before the first token: no summary, no round.
+
+    A stopped pass is no empty one: nothing is logged of it. A message with no round is no answer without a result
+    either: no model error.
+    """
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 14)
+
+    def stop() -> Chunk:
+        loop_env.cancel.set()
+        return usage_chunk(30_000, 40, "served-model")
+
+    events = loop_env.run([text_chunk(SUMMARY), finish_chunk("length"), stop], [text_chunk("nie")])
+    assert events == OPENED and EMPTY_PASS not in loguru_caplog.text
+    assert "without a result" not in loguru_caplog.text
+    assert len(loop_env.fake.calls) == 1 and loop_env.store.summary(CHAT) is None
+    stopped = loop_env.audit.passes[0]
+    assert stopped is not None and stopped.stopped
+    assert re.fullmatch(r"summary:1:\d+:ok", loop_env.audit.log[0]) and len(loop_env.audit.log) == 1
+    assert loop_env.stored() == ""
+
+
+def test_a_stop_after_a_stored_pass_starts_no_other(loop_env: LoopEnv, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop once a pass is stored keeps that pass, and no further pass or round goes to the model."""
+    _summaries_on(loop_env, context_tokens=22_000)
+    _chat_of(loop_env, 30)
+    store_summary = loop_env.store.set_summary
+
+    def stored_then_stopped(chat_id: str, *, through: str, content: str, turns: int) -> SummaryOut:
+        kept = store_summary(chat_id, through=through, content=content, turns=turns)
+        loop_env.cancel.set()
+        return kept
+
+    monkeypatch.setattr(loop_env.store, "set_summary", stored_then_stopped)
+    events = loop_env.run(SUMMARISED, SUMMARISED, [text_chunk("nie")])
+    assert events == OPENED and len(loop_env.fake.calls) == 1
+    summary = loop_env.store.summary(CHAT)
+    assert summary is not None and summary.content == SUMMARY
+    assert re.fullmatch(r"summary:1:\d+:ok", loop_env.audit.log[0]) and len(loop_env.audit.log) == 1
+
+
+def test_an_audit_failure_of_the_summary_ends_the_turn_and_stores_no_summary(loop_env: LoopEnv) -> None:
+    """A summary whose record cannot be written is never stored, and the audit's error ends the turn."""
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 14)
+    loop_env.audit.failing = {"summary"}
+    with pytest.raises(AuditWriteError):
+        loop_env.run(SUMMARISED, [text_chunk("nie")])
+    assert loop_env.store.summary(CHAT) is None and len(loop_env.fake.calls) == 1
+    assert loop_env.stored() == ""
+
+
+@pytest.mark.parametrize("ended", ["stored", "empty"])
+def test_the_wall_starts_after_the_summary(loop_env: LoopEnv, ended: str) -> None:
+    """The time the summary took is not the tools', at the wall GHOSTWRITER_MESSAGE_WALL sets, however it ended.
+
+    A summary that ran past that wall leaves the first round its tools, and the call its whole timeout.
+    """
+    _summaries_on(loop_env, message_wall_s=600.0)
+    _chat_of(loop_env, 14)
+
+    def late() -> Chunk:
+        loop_env.clock.t = 600.0 + 30
+        return usage_chunk(30_000, 40, "served-model")
+
+    summarised = text_chunk(SUMMARY) if ended == "stored" else reasoning_chunk("Ich fasse zusammen.")
+    loop_env.workbench.answers = [RESULT]
+    events = loop_env.run([summarised, late], _calls(READ_SALES), [text_chunk("Summe: 42")])
+    assert events[:2] == OPENED and events[-1] == TokenEvent("Summe: 42")
+    assert (loop_env.store.summary(CHAT) is not None) is (ended == "stored")
+    assert loop_env.fake.calls[1]["tools"] and [call.timeout_s for call in loop_env.workbench.calls] == [150.0]
+
+
+@pytest.mark.parametrize(("elapsed", "timeout"), [(151.0, 149.0), (290.0, 10.0), (291.0, None)])
+def test_the_tool_cutoff_counts_from_the_end_of_the_summary(
+    loop_env: LoopEnv, elapsed: float, timeout: float | None
+) -> None:
+    """After a summary of 200 s, a call takes what is left of the 300 s wall counted from the summary's end.
+
+    It goes while 10 s of that are left; later, it is refused unsent and the next round is offered no tools.
+    """
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 14)
+
+    def late() -> Chunk:
+        loop_env.clock.t = 200.0
+        return usage_chunk(30_000, 40, "served-model")
+
+    loop_env.audit.on_model = lambda round: _at(loop_env.clock, 200.0 + elapsed)() if round == 1 else None
+    loop_env.workbench.answers = [RESULT]
+    loop_env.run([text_chunk(SUMMARY), late], _calls(READ_SALES), [text_chunk("Summe: 42")])
+    assert [call.timeout_s for call in loop_env.workbench.calls] == ([] if timeout is None else [timeout])
+    assert ("tools" in loop_env.fake.calls[2]) is (timeout is not None)
+    if timeout is None:
+        assert json.loads(loop_env.sent(3)[-1]["content"])["error"] == "no_time"
+
+
+def test_an_answer_round_stopped_after_a_summary_is_a_stop(
+    loop_env: LoopEnv, loguru_caplog: pytest.LogCaptureFixture
+) -> None:
+    """A stop in the first answer round, before any text, keeps the summary and is a stop, never the model error."""
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 14)
+
+    def stop() -> Chunk:
+        loop_env.cancel.set()
+        return text_chunk("nie")
+
+    events = loop_env.run(SUMMARISED, [stop, finish_chunk("stop")])
+    assert events == OPENED and loop_env.stored() == ""
+    assert loop_env.store.summary(CHAT) is not None
+    stopped = loop_env.audit.rounds[-1]
+    assert stopped is not None and stopped.stopped and not stopped.text
+    assert "without a result" not in loguru_caplog.text
+
+
+@pytest.mark.parametrize("ended", ["failed", "empty"])
+def test_a_trimmed_message_after_a_summary_that_gave_way_ends_as_any_other(loop_env: LoopEnv, ended: str) -> None:
+    """A pass that failed or wrote nothing leaves the message trimmed, and its rounds under the usual rules.
+
+    A last round that says nothing is the model error, after the trim's notice.
+    """
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 14)
+    thought: Round = [reasoning_chunk("Ich fasse zusammen."), usage_chunk(30_000, 900, "served-model")]
+    events = loop_env.run(_router_error() if ended == "failed" else thought, [])
+    assert events == [*OPENED, NoticeEvent("context_trimmed"), ErrorEvent("model", MODEL_ERROR)]
+    assert loop_env.store.summary(CHAT) is None
+
+
+def test_passes_are_capped_and_each_is_stored(loop_env: LoopEnv) -> None:
+    """A chat far over its budget folds in three passes at most, each read by the next and stored; the rest is trimmed.
+
+    Every pass fits the budget of a round without thinking.
+    """
+    _summaries_on(loop_env, context_tokens=22_000)
+    _chat_of(loop_env, 30)
+    past, _ = loop_env.store.past_turns(CHAT, before_position=10**6)
+    plain = prompt_tokens(22_000, reasoning=False)
+    batches = pass_batches(past, budget=plain)[:MAX_SUMMARY_PASSES]
+    texts = [f"## Wünsche\nKurz.\n\n## Protokoll\nTeil {n} der Lagerliste." for n in (1, 2, 3)]
+    rounds: list[Round] = [[text_chunk(text), usage_chunk(12_000, 40, "served-model")] for text in texts]
+    events = loop_env.run(*rounds, [text_chunk("Summe: 42")])
+    assert events == [*OPENED, NoticeEvent("context_trimmed"), TokenEvent("Summe: 42")]
+    calls = loop_env.fake.calls
+    assert len(calls) == 4 and len(batches) == MAX_SUMMARY_PASSES
+    assert loop_env.audit.log == [
+        *(f"summary:{n}:{len(batch)}:ok" for n, batch in enumerate(batches, start=1)),
+        "model:1:ok",
+    ]
+    assert texts[0] in calls[1]["messages"][1]["content"] and texts[1] in calls[2]["messages"][1]["content"]
+    assert texts[0] not in calls[0]["messages"][1]["content"] and texts[2] in calls[3]["messages"][0]["content"]
+    for call in calls[:3]:
+        assert estimate_tokens(call["messages"]) <= plain
+    summary = loop_env.store.summary(CHAT)
+    assert summary is not None and summary.content == texts[2]
+    assert summary.turns == sum(len(batch) for batch in batches) and summary.through == batches[-1][-1].end_id
+
+
+def test_a_question_alone_over_the_budget_folds_nothing(
+    loop_env: LoopEnv, loguru_caplog: pytest.LogCaptureFixture
+) -> None:
+    """A question that leaves no room for any turn calls no summariser: the round goes as before, trimmed and told.
+
+    Folding could not make room for it, and would move the anchor for nothing. The over-budget warning is logged once.
+    """
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 3)
+    events = loop_env.run([text_chunk("Zu lang.")], content="Größe " * 20_000)
+    assert events == [NoticeEvent("context_trimmed"), TokenEvent("Zu lang.")]
+    assert len(loop_env.fake.calls) == 1 and loop_env.audit.log == ["model:1:ok"]
+    assert loop_env.store.summary(CHAT) is None
+    warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "over the prompt budget" in warnings[0]
+
+
+def test_a_summary_rolls_over_the_one_stored(loop_env: LoopEnv) -> None:
+    """A chat with a summary folds on from it: the pass reads it, and the new one covers its turns and the folded."""
+    earlier = "## Wünsche\nKurz antworten.\n\n## Protokoll\nKai 3 ist gesperrt."
+    _summaries_on(loop_env)
+    first = _chat_of(loop_env, 3)
+    loop_env.store.set_summary(CHAT, through=first[-1], content=earlier, turns=3)
+    later = _chat_of(loop_env, 14, first=3)
+    events = loop_env.run(SUMMARISED, [text_chunk("Summe: 42")])
+    assert events == [*OPENED, TokenEvent("Summe: 42")]
+    summariser, answered = loop_env.fake.calls
+    asked = summariser["messages"][1]["content"]
+    assert asked.startswith(f"<summary>\n{earlier}\n</summary>")
+    assert "User: 3: Größe" in asked and not any(f"User: {n}: Größe" in asked for n in range(3))
+    folded = re.fullmatch(r"summary:1:(\d+):ok", loop_env.audit.log[0])
+    assert folded is not None
+    count = int(folded.group(1))
+    summary = loop_env.store.summary(CHAT)
+    assert summary is not None and summary.content == SUMMARY
+    assert summary.turns == 3 + count and summary.through == later[count - 1]
+    assert _asked_first(answered["messages"]) == [*(str(n) for n in range(3 + count, 17)), "Summe der Spalte B"]
+    assert "Kai 3" not in answered["messages"][0]["content"]
+
+
+def test_summaries_off_never_call_the_summariser(loop_env: LoopEnv) -> None:
+    """With summaries off, a long chat is trimmed and told as before, and no summary call is made."""
+    _chat_of(loop_env, 30)
+    loop_env.workbench.answers = [RESULT]
+    events = loop_env.run(_calls(READ_SALES), [text_chunk("Summe: 42")])
+    assert len(loop_env.fake.calls) == 2 and events[0] == NoticeEvent("context_trimmed")
+    assert not any(isinstance(e, StatusEvent) for e in events) and loop_env.store.summary(CHAT) is None
+
+
+def test_a_thinned_chat_is_told_once(loop_env: LoopEnv) -> None:
+    """Earlier turns that fit only without their tool rounds are told thinned, once, before any text; none is folded."""
+    _summaries_on(loop_env)
+    answers = _chat_of(loop_env, 10)
+    for n, answer in enumerate(answers):
+        loop_env.store.add_step(
+            answer,
+            id=str(uuid4()),
+            position=0,
+            round=1,
+            call_id=f"call_{n}",
+            tool="read_document",
+            arguments=json.dumps({"path": f"{FOLDER}/teil-{n}.pdf", "note": "x" * 1_900}),
+            result=json.dumps({"text": "Zeile " * 400}),
+            status="ok",
+        )
+    loop_env.workbench.answers = [RESULT]
+    events = loop_env.run(_calls(READ_SALES), [text_chunk("Summe: 42")])
+    assert events[0] == NoticeEvent("context_thinned")
+    assert [e for e in events if isinstance(e, NoticeEvent)] == [NoticeEvent("context_thinned")]
+    assert not any(isinstance(e, StatusEvent) for e in events) and len(loop_env.fake.calls) == 2
+    assert loop_env.notices() == [{"code": "context_thinned"}]
+    assert _questions(loop_env.sent(1)) == 11
+
+
+#: A tool result of about 5,400 tokens, near the most a round keeps of one.
+BIG_RESULT = ToolResult(json.dumps({"text": "Zeile " * 2_700}), ())
+
+
+def test_a_later_round_that_leaves_turns_out_is_told_there_once(loop_env: LoopEnv) -> None:
+    """A tool result that takes the room of earlier turns is told with the round that first leaves them out.
+
+    The first round replays every turn and tells nothing; the second, holding the result, leaves turns out and tells
+    it before its text; the third, as short of room, tells nothing again. The notice is stored with the answer.
+    """
+    _chat_of(loop_env, 11)
+    loop_env.workbench.answers = [BIG_RESULT, RESULT]
+    events = loop_env.run(_calls(READ_SALES), _calls(READ_SALES), [text_chunk("Summe: 42")])
+    assert _questions(loop_env.sent(1)) == 12
+    assert _questions(loop_env.sent(2)) < 12 and _questions(loop_env.sent(3)) < 12
+    assert [e for e in events if isinstance(e, NoticeEvent)] == [NoticeEvent("context_trimmed")]
+    told = events.index(NoticeEvent("context_trimmed"))
+    assert isinstance(events[0], StepEvent) and told < events.index(TokenEvent("Summe: 42"))
+    assert loop_env.notices() == [{"code": "context_trimmed"}]
+
+
+def test_a_later_round_that_thins_turns_is_told_there_once(loop_env: LoopEnv) -> None:
+    """Earlier turns sent whole by the first round and without their tool rounds by a later one are told thinned."""
+    answers = _chat_of(loop_env, 7)
+    for n, answer in enumerate(answers):
+        loop_env.store.add_step(
+            answer,
+            id=str(uuid4()),
+            position=0,
+            round=1,
+            call_id=f"call_{n}",
+            tool="read_document",
+            arguments=json.dumps({"path": f"{FOLDER}/teil-{n}.pdf", "note": "x" * 1_900}),
+            result=json.dumps({"text": "Zeile " * 400}),
+            status="ok",
+        )
+    loop_env.workbench.answers = [BIG_RESULT, RESULT]
+    events = loop_env.run(_calls(READ_SALES), _calls(READ_SALES), [text_chunk("Summe: 42")])
+    replayed = [sum(m["role"] == "tool" for m in loop_env.sent(n)) for n in (1, 2, 3)]
+    assert replayed[0] == 7 and replayed[1] - 1 < 7
+    assert all(_questions(loop_env.sent(n)) == 8 for n in (1, 2, 3))
+    assert [e for e in events if isinstance(e, NoticeEvent)] == [NoticeEvent("context_thinned")]
+    assert isinstance(events[0], StepEvent)
+    assert loop_env.notices() == [{"code": "context_thinned"}]
+
+
+def test_a_continuation_that_leaves_turns_out_tells_it(loop_env: LoopEnv) -> None:
+    """A continuation whose answer so far takes the room of earlier turns tells the trim, kept with the answer."""
+    _chat_of(loop_env, 9)
+    loop_env.run([text_chunk("Kapitel " * 4_000), finish_chunk("length")])
+    assert _questions(loop_env.sent(1)) == 10 and loop_env.notices() == [{"code": "answer_cut"}]
+    assert loop_env.go_on(GO_ON) == [NoticeEvent("context_trimmed"), TokenEvent(" weiter.")]
+    assert _questions(loop_env.sent(2)) < 10
+    assert loop_env.notices() == [{"code": "context_trimmed"}]
+
+
+def _cramped(env: LoopEnv, **overrides: Any) -> None:
+    """Give the env the smallest context: 8,000 tokens for a reasoning round's prompt, 16,000 for a plain one's."""
+    env.settings = dataclasses.replace(env.settings, context_tokens=22_000, **overrides)
+
+
+#: A question of about 9,000 tokens: over a reasoning round's prompt at the smallest context, within a plain one's.
+NO_ROOM_QUESTION = "Größe " * 4_500
+NO_ROOM_TOLD = [NoticeEvent("context_trimmed"), NoticeEvent("reasoning_no_room")]
+
+
+@pytest.mark.parametrize("summaries", [False, True], ids=["summaries-off", "summaries-on"])
+def test_reasoning_that_leaves_no_room_is_told_with_the_trim(loop_env: LoopEnv, summaries: bool) -> None:
+    """A reasoning message with no room for any turn, which a plain one would have, says so after the trim.
+
+    Summaries on or off: no summary could make room, so none is asked for.
+    """
+    _cramped(loop_env, summary=summaries)
+    _chat_of(loop_env, 2)
+    events = loop_env.run([text_chunk("Knapp.")], content=NO_ROOM_QUESTION, reasoning=True)
+    assert events == [*NO_ROOM_TOLD, TokenEvent("Knapp.")]
+    assert len(loop_env.fake.calls) == 1 and _questions(loop_env.sent(1)) == 1
+    assert loop_env.notices() == [{"code": "context_trimmed"}, {"code": "reasoning_no_room"}]
+
+
+def test_no_room_is_not_laid_on_reasoning_without_it(loop_env: LoopEnv) -> None:
+    """The same message without reasoning has room, and tells nothing of reasoning."""
+    _cramped(loop_env)
+    _chat_of(loop_env, 2)
+    events = loop_env.run([text_chunk("Knapp.")], content=NO_ROOM_QUESTION)
+    assert NoticeEvent("reasoning_no_room") not in events and _questions(loop_env.sent(1)) > 1
+
+
+def test_no_room_is_not_laid_on_reasoning_when_a_plain_round_has_none_either(loop_env: LoopEnv) -> None:
+    """A question over a plain round's budget too is trimmed as any other: turning reasoning off would not help."""
+    _chat_of(loop_env, 2)
+    events = loop_env.run([text_chunk("Zu lang.")], content="Größe " * 20_000, reasoning=True)
+    assert events == [NoticeEvent("context_trimmed"), TokenEvent("Zu lang.")]
+
+
+def test_a_reasoning_trim_with_room_says_nothing_of_reasoning(loop_env: LoopEnv) -> None:
+    """A reasoning message that has room for some turns and leaves others out is a trim alone."""
+    _chat_of(loop_env, 12)
+    events = loop_env.run([text_chunk("Summe: 42")], reasoning=True)
+    assert events == [NoticeEvent("context_trimmed"), TokenEvent("Summe: 42")]
+    assert 1 < _questions(loop_env.sent(1)) < 13
+
+
+def test_a_summary_that_gives_way_is_told_as_a_trim(loop_env: LoopEnv) -> None:
+    """A round with no room for the chat's summary leaves it out and tells the trim, though no turn was left out."""
+    answers = _chat_of(loop_env, 2)
+    loop_env.store.set_summary(CHAT, through=answers[-1], content=SUMMARY, turns=2)
+    _cramped(loop_env)
+    events = loop_env.run([text_chunk("Knapp.")], content=NO_ROOM_QUESTION, reasoning=True)
+    assert "Lager 7" not in loop_env.sent(1)[0]["content"] and _questions(loop_env.sent(1)) == 1
+    assert events == [*NO_ROOM_TOLD, TokenEvent("Knapp.")]
+
+
+def test_a_reasoning_message_compacts_on_its_own_budget(loop_env: LoopEnv) -> None:
+    """A chat that fits a plain round but not a reasoning one is summarised for the reasoning message only."""
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 10)
+    assert loop_env.run([text_chunk("Gut.")]) == [TokenEvent("Gut.")]
+    events = loop_env.run(SUMMARISED, [text_chunk("Summe: 42")], reasoning=True)
+    assert events == [*OPENED, TokenEvent("Summe: 42")]
+    _, summariser, reasoned = loop_env.fake.calls
+    assert summariser["max_tokens"] == SUMMARY_TOKENS
+    assert summariser["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert reasoned["extra_body"] == {"chat_template_kwargs": {"enable_thinking": True}}
+    assert estimate_tokens(reasoned["messages"]) + estimate_tokens(reasoned["tools"]) <= REASONING_PROMPT_TOKENS
+    assert loop_env.store.summary(CHAT) is not None
+
+
+def test_a_continuation_reads_the_summary_and_replays_only_turns_after_it(loop_env: LoopEnv) -> None:
+    """Continue sends what the answer was written from: the summary, then the turns after its anchor."""
+    answers = _chat_of(loop_env, 6)
+    loop_env.store.set_summary(CHAT, through=answers[3], content=SUMMARY, turns=4)
+    loop_env.run(CUT)
+    assert _asked_first(loop_env.sent(1)) == ["4", "5", "Summe der Spalte B"]
+    assert loop_env.go_on(GO_ON) == [TokenEvent(" weiter.")]
+    went_on = loop_env.sent(2)
+    assert "Lager 7 hat 40 Paletten." in went_on[0]["content"]
+    assert _asked_first(went_on) == ["4", "5", "Summe der Spalte B"]
+    assert went_on[-1] == {"role": "assistant", "content": "Kapitel 1 … und"}
+    past, _ = loop_env.store.past_turns(CHAT, before_position=10**6)
+    assert [turn.question.split(":")[0] for turn in past] == ["4", "5", "Summe der Spalte B"]
+    estimate = next_prompt_tokens(went_on[0]["content"], loop_env.fake.calls[0]["tools"], past)
+    assert _stored_estimate(loop_env) == estimate
+
+
+def test_a_continuation_never_compacts_nor_ends_as_an_answer_without_a_result(loop_env: LoopEnv) -> None:
+    """Continue in a chat over its budget, summaries on, folds nothing; its round, offered no tool, is no model error.
+
+    A stray call after its text is not run, and the text it wrote is the answer's: the cut is gone.
+    """
+    _chat_of(loop_env, 14)
+    loop_env.run(CUT)
+    assert loop_env.notices() == [{"code": "context_trimmed"}, {"code": "answer_cut"}]
+    _summaries_on(loop_env)
+    stray = [call_chunk(0, "call_0", "read_document", READ_SALES), finish_chunk("tool_calls")]
+    events = loop_env.go_on([text_chunk(" weiter."), *stray, usage_chunk(900, 40, "served-model")])
+    assert events == [TokenEvent(" weiter.")]
+    assert len(loop_env.fake.calls) == 2 and loop_env.store.summary(CHAT) is None and loop_env.workbench.calls == []
+    assert loop_env.stored() == "Kapitel 1 … und weiter." and loop_env.notices() == [{"code": "context_trimmed"}]
+
+
+def test_a_regenerated_answer_reads_the_summary(loop_env: LoopEnv) -> None:
+    """Regenerate drops only the latest answer, after the anchor: the summary stays, and the new answer reads it."""
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 14)
+    loop_env.run(SUMMARISED, [text_chunk("Summe: 42")])
+    summary = loop_env.store.summary(CHAT)
+    assert loop_env.again([text_chunk("Summe: 43")]) == [TokenEvent("Summe: 43")]
+    assert len(loop_env.fake.calls) == 3 and loop_env.store.summary(CHAT) == summary
+    assert "Lager 7 hat 40 Paletten." in loop_env.sent(3)[0]["content"]
+    assert _asked_first(loop_env.sent(3)) == _asked_first(loop_env.sent(2))
+
+
+def test_the_estimate_falls_after_a_summary(loop_env: LoopEnv) -> None:
+    """The estimate stored with the answer counts the summary and the turns after it: about half the budget."""
+    _summaries_on(loop_env)
+    _chat_of(loop_env, 14)
+    outcome = TurnOutcome()
+    loop_env.run(SUMMARISED, [text_chunk("Summe: 42")], outcome=outcome)
+    budget = prompt_tokens(loop_env.settings.context_tokens, reasoning=False)
+    assert outcome.context_estimate is not None and outcome.context_estimate < 0.6 * budget
+    assert _stored_estimate(loop_env) == outcome.context_estimate == _estimate_after(loop_env)
+
+
+def test_the_target_warning_is_logged_once(loop_env: LoopEnv, loguru_caplog: pytest.LogCaptureFixture) -> None:
+    """A fold that cannot meet its target says so once per process, naming the setting, never a turn's text.
+
+    Both messages keep a newest turn longer than half the room, so neither fold meets the target.
+    """
+    _summaries_on(loop_env)
+    loop_env.loop = loop_env._loop(loop_env.settings, loop_env.workbench)
+    _chat_of(loop_env, 5)
+    _chat_of(loop_env, 1, first=5, answer=LONG_ANSWER)
+    assert loop_env.run(SUMMARISED, [text_chunk("Summe: 42")]) == [*OPENED, TokenEvent("Summe: 42")]
+    _chat_of(loop_env, 1, first=6)
+    _chat_of(loop_env, 1, first=7, answer=LONG_ANSWER)
+    assert loop_env.run(SUMMARISED, [text_chunk("Summe: 43")], content="Und weiter?") == [
+        *OPENED,
+        TokenEvent("Summe: 43"),
+    ]
+    assert len(loop_env.fake.calls) == 4
+    warnings = [r.getMessage() for r in loguru_caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "GHOSTWRITER_CONTEXT_TOKENS" in warnings[0]
+    assert "Größe" not in loguru_caplog.text and "Lager" not in loguru_caplog.text
