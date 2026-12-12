@@ -73,13 +73,18 @@ export const en = {
   'composer.stop': 'Stop',
 
   // how full the chat's context is: the ring at the composer, and the note above it
-  'context.meter': 'about {n} % of the context used',
-  'context.nearly_full':
-    'This chat is nearly as long as the model can read at once. For a new topic, start a new chat.',
-  'context.nearly_full_summary':
-    'This chat is nearly as long as the model can read at once. Earlier parts will soon be summarised.',
-  'context.thinned': 'Tool results of earlier messages are no longer sent to the model; their answers are.',
-  'context.trimmed': 'Earlier parts of this chat are no longer sent to the model.',
+  'context.meter': 'Context window: about {n} % used',
+  'context.nearly_full': 'Context window nearly full – earlier messages will soon drop out.',
+  'context.nearly_full_thinned':
+    'Context window nearly full – earlier messages are in it without their tool results and will soon drop out.',
+  'context.nearly_full_summary': 'Context window nearly full – earlier messages will soon be summarised.',
+  'context.nearly_full_summary_thinned':
+    'Context window nearly full – earlier messages are in it without their tool results and will soon be summarised.',
+  'context.thinned': 'Earlier messages are in the context window without their tool results.',
+  'context.trimmed': 'Earlier messages no longer fit in the context window.',
+  'context.trimmed_once': 'For this answer, earlier messages did not fit in the context window.',
+  'context.no_room_reasoning': 'With reasoning, the context window is too small – the model misses earlier messages.',
+  'context.reasoning_off': 'Turn reasoning off',
 
   // the divider where earlier messages were summarised
   'summary.divider': 'Earlier messages summarised · {date}',
@@ -156,7 +161,7 @@ export const en = {
   'error.model': 'The model did not answer. Try again.',
   'error.audit': 'The answer stopped: it could not be recorded.',
   'error.internal': 'Something went wrong.',
-  'error.context': 'This chat is too long for the model. Start a new chat or shorten your message.',
+  'error.context': 'This request does not fit in the context window. Shorten your message or start a new chat.',
   'error.not_stored': 'The answer could not be saved.',
   'error.lost': 'The connection was lost. The answer is shown as far as it was saved.',
 

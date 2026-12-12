@@ -93,6 +93,7 @@ const NOTICE_CODES: ReadonlySet<string> = new Set<NoticeCode>([
   'images_dropped',
   'context_trimmed',
   'context_thinned',
+  'reasoning_no_room',
   'tools_unavailable',
 ])
 

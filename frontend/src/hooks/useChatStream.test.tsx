@@ -577,9 +577,9 @@ describe('a status frame', () => {
     expect(screen.queryByText('Working on an answer…', { selector: 'span' })).not.toBeInTheDocument()
   })
 
-  it('keeps context_thinned off the lines under the answer', async () => {
+  it.each(['context_thinned', 'reasoning_no_room'])('keeps %s off the lines under the answer', async (code) => {
     const { sse } = await start()
-    sse.push('notice', { code: 'context_thinned' })
+    sse.push('notice', { code })
     sse.push('token', { text: 'Verdünnt' })
     await screen.findByText('Verdünnt')
     expect(document.querySelector('[data-notice]')).toBeNull()

@@ -203,9 +203,10 @@ export interface ErrorFrame {
  *  (an attachment was not opened), `images_dropped` (the model took no pictures
  *  and answered without them), `context_trimmed` (earlier turns were left out
  *  of the prompt), `context_thinned` (the tool results of earlier turns were
- *  left out) and `tools_unavailable` (workbench could not be reached, so
- *  the turn ran with no tool; its code alone). A code this app does not know is
- *  ignored. */
+ *  left out), `reasoning_no_room` (a reasoning message left no room for any
+ *  earlier turn, where one without reasoning would have room) and
+ *  `tools_unavailable` (workbench could not be reached, so the turn ran with no
+ *  tool; its code alone). A code this app does not know is ignored. */
 export type NoticeCode =
   | 'answer_cut'
   | 'document_partial'
@@ -213,6 +214,7 @@ export type NoticeCode =
   | 'images_dropped'
   | 'context_trimmed'
   | 'context_thinned'
+  | 'reasoning_no_room'
   | 'tools_unavailable'
 
 /** One notice, as stored with an answer and as its live frame carries it. The

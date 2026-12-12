@@ -125,14 +125,14 @@ describe('App', () => {
     await user.click(await screen.findByRole('button', { name: 'Quarterly figures' }))
     const main = screen.getByRole('main')
     await within(main).findByText('Antwort zum Hafen')
-    await within(main).findByText(/^This chat is nearly as long/)
+    await within(main).findByText(/^Context window nearly full/)
 
     // The list's own New chat is in the sidebar; this one is the note's, in the main column.
     await user.click(within(main).getByRole('button', { name: 'New chat' }))
     await waitFor(() => expect(callsTo(calls, 'POST', '/ghostwriter/api/chats')).toHaveLength(1))
     // The new chat is open, empty, with no ring and no note.
     expect(await within(main).findByText('Ask anything, or attach a document.')).toBeInTheDocument()
-    expect(within(main).queryByText(/^This chat is nearly as long/)).not.toBeInTheDocument()
+    expect(within(main).queryByText(/^Context window nearly full/)).not.toBeInTheDocument()
     expect(within(main).queryByRole('meter')).not.toBeInTheDocument()
     expect(callsTo(calls, 'GET', '/ghostwriter/api/chats/c2')).toHaveLength(1)
   })

@@ -507,7 +507,7 @@ describe('Conversation notices', () => {
     sse.push('final', { message_id: 'a1', user_message_id: 'q1', chat: CHAT, stopped: false, context_estimate: null })
     sse.end()
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('This chat is too long for the model. Start a new chat or shorten your message.')
+    expect(alert).toHaveTextContent('This request does not fit in the context window. Shorten your message or start a new chat.')
     // The router's own words are never shown.
     expect(alert).not.toHaveTextContent('synthetic router')
     first.unmount()
@@ -529,7 +529,7 @@ describe('Conversation notices', () => {
     again.push('final', { message_id: 'a1', user_message_id: 'q1', chat: CHAT, stopped: false, context_estimate: null })
     again.end()
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Dieser Chat ist zu lang für das Modell. Beginnen Sie einen neuen Chat oder kürzen Sie Ihre Nachricht.',
+      'Diese Anfrage passt nicht ins Kontextfenster. Kürzen Sie Ihre Nachricht oder beginnen Sie einen neuen Chat.',
     )
   })
 

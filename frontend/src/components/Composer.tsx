@@ -78,7 +78,8 @@ function spliceWords(text: string, start: number, end: number, words: string): {
  * `ChatPane`'s, so the conversation above shows the same answer this sends.
  *
  * How full the chat's context is shows as a ring before the switch, read against the budget of the switch as
- * it is now; from `NEAR_FULL_RATIO`, or once the chat is trimmed, a note above the pill offers a new chat.
+ * it is now; from `NEAR_FULL_RATIO`, or once earlier turns are thinned or trimmed, a note above the pill says so
+ * in one line, with what helps where something does: a new chat, or turning reasoning off.
  */
 export function Composer({
   chatId,
@@ -98,7 +99,7 @@ export function Composer({
   onNewChat: () => void
 }) {
   const t = useT()
-  const { ratio, trimmed, thinned } = useContextUse(chatId, stream, config, reasoning)
+  const { ratio, trimmed, thinned, noRoom } = useContextUse(chatId, stream, config, reasoning)
   const [text, setText] = useState('')
   const textRef = useRef<HTMLTextAreaElement>(null)
   const pickerRef = useRef<HTMLInputElement>(null)
@@ -237,8 +238,15 @@ export function Composer({
           nearlyFull={nearlyFull(ratio)}
           trimmed={trimmed}
           thinned={thinned}
+          noRoom={noRoom}
+          reasoning={reasoning}
           summary={config.summary}
           onNewChat={onNewChat}
+          onReasoningOff={() => {
+            onReasoningChange(false)
+            // The button goes with its line: the composer keeps the focus.
+            textRef.current?.focus()
+          }}
         />
         <ChatComposer
           ref={textRef}

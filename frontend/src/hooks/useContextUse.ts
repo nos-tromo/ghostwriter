@@ -1,17 +1,7 @@
-import type { AppConfig, MessageOut } from '../api/types'
+import type { AppConfig, MessageOut, NoticeCode } from '../api/types'
 import { contextRatio } from '../lib/context'
 import type { ChatStream } from './useChatStream'
 import { useChat } from './useChats'
-
-/** Whether an answer was written with the context trimmed (earlier turns left out of the prompt). */
-function wasTrimmed(notices: readonly { code: string }[] | null | undefined): boolean {
-  return notices?.some((notice) => notice.code === 'context_trimmed') ?? false
-}
-
-/** Whether an answer was written with earlier turns' tool results left out of the prompt. */
-function wasThinned(notices: readonly { code: string }[] | null | undefined): boolean {
-  return notices?.some((notice) => notice.code === 'context_thinned') ?? false
-}
 
 /**
  * How full the chat's context is, and whether the model no longer gets all of it.
@@ -23,23 +13,23 @@ function wasThinned(notices: readonly { code: string }[] | null | undefined): bo
  * which holds its reading already. An answer stored without an estimate (written before estimates were kept,
  * or stopped early) gives none.
  *
- * `trimmed` says the latest answer's prompt left earlier turns out: while it streams, its draft's notice;
- * otherwise the latest stored answer's.
+ * What became of the earlier turns is read from the latest answer's notices: while it streams, its draft's;
+ * otherwise the latest stored answer's. `trimmed` (`context_trimmed`) says its prompt left earlier turns out,
+ * `thinned` (`context_thinned`) that it left their tool results out, and `noRoom` (`reasoning_no_room`) that it was
+ * trimmed because it reasoned, and a message without reasoning would have room.
  *
  * @param chatId - The chat.
  * @param stream - The chat's stream.
  * @param config - The deployment's budgets.
  * @param reasoning - Whether the next message thinks first.
- * `thinned` is read the same way from `context_thinned`.
- *
- * @returns The ratio (not rounded, capped at 1; null for none) and whether the context was trimmed or thinned.
+ * @returns The ratio (not rounded, capped at 1; null for none), and the three above.
  */
 export function useContextUse(
   chatId: string,
   stream: ChatStream,
   config: AppConfig,
   reasoning: boolean,
-): { ratio: number | null; trimmed: boolean; thinned: boolean } {
+): { ratio: number | null; trimmed: boolean; thinned: boolean; noRoom: boolean } {
   const { data: chat } = useChat(chatId)
   const writing = stream.streaming ? stream.stored?.answerId : undefined
   const answers: MessageOut[] = (chat?.messages ?? []).filter(
@@ -47,7 +37,12 @@ export function useContextUse(
   )
   const latest = answers.at(-1)
   const ratio = contextRatio(latest?.context_estimate ?? null, config, reasoning)
-  const trimmed = stream.streaming && stream.draft ? wasTrimmed(stream.draft.notices) : wasTrimmed(latest?.notices)
-  const thinned = stream.streaming && stream.draft ? wasThinned(stream.draft.notices) : wasThinned(latest?.notices)
-  return { ratio, trimmed, thinned }
+  const notices = stream.streaming && stream.draft ? stream.draft.notices : latest?.notices
+  const tells = (code: NoticeCode) => notices?.some((notice) => notice.code === code) ?? false
+  return {
+    ratio,
+    trimmed: tells('context_trimmed'),
+    thinned: tells('context_thinned'),
+    noRoom: tells('reasoning_no_room'),
+  }
 }
