@@ -2397,6 +2397,27 @@ def test_a_continuation_cut_again_keeps_answer_cut(loop_env: LoopEnv, ending: li
     assert loop_env.stored() == "Kapitel 1 … und weiter …" and loop_env.notices() == [{"code": "answer_cut"}]
 
 
+@pytest.mark.parametrize(
+    "silent",
+    [
+        [finish_chunk("stop"), usage_chunk(900, 0, "served-model")],
+        [text_chunk(" \n"), finish_chunk("stop"), usage_chunk(900, 1, "served-model")],
+        [call_chunk(0, "call_0", "read_document", READ_SALES), finish_chunk("tool_calls")],
+    ],
+    ids=["nothing", "white-space", "a-stray-call"],
+)
+def test_a_continuation_without_text_keeps_answer_cut(loop_env: LoopEnv, silent: Round) -> None:
+    """A continuation that ends cleanly but wrote nothing leaves the answer as cut as it was: told, and continuable.
+
+    It is no model error: the answer has its text. A later continuation that writes ends the cut as ever.
+    """
+    loop_env.run(CUT)
+    events = loop_env.go_on(silent)
+    assert [event for event in events if not isinstance(event, TokenEvent)] == [NoticeEvent("answer_cut")]
+    assert loop_env.stored().rstrip() == "Kapitel 1 … und" and loop_env.notices() == [{"code": "answer_cut"}]
+    assert loop_env.go_on(GO_ON)[-1] == TokenEvent(" weiter.") and loop_env.notices() == []
+
+
 def test_a_clean_continuation_keeps_the_other_notices(loop_env: LoopEnv) -> None:
     """Continue recomputes only ``answer_cut``: the unread notes stay, with their details, and no notice is told."""
     loop_env.run(CUT, attach=[_notes()])

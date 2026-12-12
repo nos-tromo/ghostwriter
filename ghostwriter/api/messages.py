@@ -27,8 +27,8 @@ Continue (``POST /{chat_id}/messages/{message_id}/continue``) goes on with the c
 round ended at the length limit (it carries ``answer_cut``): one round, without tools or thinking, whose text is
 appended to the same answer, with the same frames. ``start`` and ``final`` name that answer and no question
 (``user_message_id`` is ``null``), and the tokens are the appended text only. The answer keeps its other notices;
-``answer_cut`` is told again, after the text, unless the round ended cleanly below the cap. Any other answer, a
-question, or an unknown id is 409 ``not_continuable``.
+``answer_cut`` is told again, after the text, unless the round wrote text and ended cleanly below the cap. Any other
+answer, a question, or an unknown id is 409 ``not_continuable``.
 
 A turn is recorded as one primary event, written before anything is stored (``collect`` /
 ``chat.message``, ``modify`` / ``chat.regenerate``, or ``modify`` / ``chat.continue``), with a child per model round

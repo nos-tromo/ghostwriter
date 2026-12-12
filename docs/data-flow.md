@@ -362,7 +362,8 @@ warning colour. An empty chat, and an answer stored before estimates were kept, 
 
 **Continue.** On the chat's latest answer cut at its cap, Continue sends one more round to the router, as
 [above](#where-data-goes) (`POST /api/chats/{id}/messages/{message_id}/continue`, recorded as `chat.continue`), and
-appends its text to the same answer. It calls no tool and keeps no file.
+appends its text to the same answer. It calls no tool and keeps no file. `answer_cut` goes once the round wrote text and
+ended below the cap. A round that wrote nothing leaves the answer as it was, still cut and with Continue.
 
 **The summary.** A chat goes on past the model's context. Earlier turns are first thinned in the prompt: newest first,
 each in the richest form that fits, its tool rounds dropped before its turn is (`context_thinned`). When the first

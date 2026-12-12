@@ -369,8 +369,8 @@ on in that message; any other provider gets the answer so far and then the user
 instruction `CONTINUE`, a less seamless join. The new text is appended to the
 same answer, with the same frames (`start` and `final` name the answer and no
 question); its other notices stay, and `answer_cut` is computed again: gone once
-the round ended cleanly below the cap, told again after a cut, an error or a
-stop. The estimate is made again. Regenerate replaces the whole answer after it,
+the round wrote text and ended cleanly below the cap, told again after a round
+without text, a cut, an error or a stop. The estimate is made again. Regenerate replaces the whole answer after it,
 as before.
 
 ## Commands

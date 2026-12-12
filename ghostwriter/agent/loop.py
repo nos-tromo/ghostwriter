@@ -111,12 +111,13 @@ answer so far (:attr:`_Progress.base`). It never folds turns into the summary. I
 turns after its anchor as any round does, then the turn itself as history replays it, the answer so far last
 (:func:`~ghostwriter.agent.context.continuation`): vllm goes on in that message,
 any other provider is asked to go on after it. The answer's stored notices are kept as they are, and only
-``answer_cut`` is computed again: it goes once the round ended cleanly below ``MAX_ANSWER_TOKENS``, and otherwise (a
-failed round, a stop, a cut) stays where it was and is told again, before an error. No other notice is told: the
-round adds no turn to trim and calls no tool; a call it asks for anyway is not run, and is no model error
-(:func:`_ended_empty` holds only for a message's rounds). Its estimate of the next prompt is made as an answer's
-is, for the next message as it will be offered (with sight, while a turn would see), though its own round went
-without. A continuation stopped before it began reads and stores nothing.
+``answer_cut`` is computed again: it goes once the round wrote text and ended cleanly below ``MAX_ANSWER_TOKENS``, and
+otherwise (a round without text, a failed round, a stop, a cut) stays where it was and is told again, before an error.
+Besides it only a thinning or a trim the answer does not tell yet is told, as for any round. The round calls no tool:
+a call it asks for anyway is not run, and is no model error, nor is a round without text (:func:`_ended_empty` holds
+only for a message's rounds). Its estimate of the next prompt is made as an answer's is, for the next message as it
+will be offered (with sight, while a turn would see), though its own round went without.
+A continuation stopped before it began reads and stores nothing.
 
 The log holds round and pass numbers, counts and exception types; never a message, an argument, a result,
 a label, an image, a summary or the router's refusal text. Each round logs how it ended (its seconds into the
@@ -889,7 +890,7 @@ class AgentLoop:
             kept in the answer's progress; ``answer_cut`` after the last round's text when it ended at its cap; then
             the answer's cards, ``document_partial`` and ``document_unread``; an :class:`ErrorEvent` last when the
             answer ended early. A continuation never compacts: it yields its text, then ``answer_cut`` unless its
-            round ended cleanly below the cap.
+            round wrote text and ended cleanly below the cap.
 
         Raises:
             AuditWriteError: When a record could not be written; raised after the answer is stored.
@@ -1087,7 +1088,7 @@ class AgentLoop:
 
         The answer so far is the base its new text is appended to, and its stored notices, read back
         (:meth:`~ghostwriter.agent.notices.NoticeEvent.from_stored`), are its notices, ``answer_cut`` among them
-        until the round has ended cleanly. The turns are read as the answer being continued read them: the chat's
+        until the round wrote text and ended cleanly. The turns are read as the answer being continued read them: the chat's
         summary, and the turns after its anchor, with sight while the message's turn would see (a picture's line then
         does not say it was not shown). A continuation never folds turns into the summary. The round goes as
         for a turn that does not see: the blind offer, no tool, no image sent again. The next prompt is estimated
@@ -1155,9 +1156,10 @@ class AgentLoop:
     ) -> Generator[TurnEvent]:
         """Run a continuation's round, offering no tool, then compute ``answer_cut`` again.
 
-        ``answer_cut`` goes from the answer's notices once the round ended cleanly below ``MAX_ANSWER_TOKENS``. A
-        failed round, a stop (also one before the round, which then does not start) or a round at its cap leaves
-        the answer incomplete: the notice stays where it was, and the user is told it again.
+        ``answer_cut`` goes from the answer's notices once the round wrote text and ended cleanly below
+        ``MAX_ANSWER_TOKENS``. A round without text, a failed round, a stop (also one before the round, which then
+        does not start) or a round at its cap leaves the answer as incomplete as it was: the notice stays where it
+        was, and the user is told it again.
 
         Args:
             turn: The continued turn.
@@ -1169,15 +1171,15 @@ class AgentLoop:
             headers: The inference headers.
 
         Yields:
-            TurnEvent: The round's text, an :class:`ErrorEvent` if it failed, then ``answer_cut`` unless it ended
-            cleanly.
+            TurnEvent: The round's text, an :class:`ErrorEvent` if it failed, then ``answer_cut`` unless it wrote
+            text and ended cleanly.
         """
         done: RoundDone | None = None
         if not turn.cancel.is_set():
             done, _ = yield from self._round(
                 turn, audit, message, sight, request, current, tooled=False, round_no=1, headers=headers
             )
-        if done is not None and not done.stopped and not _at_cap(done, MAX_ANSWER_TOKENS):
+        if done is not None and done.text.strip() and not done.stopped and not _at_cap(done, MAX_ANSWER_TOKENS):
             message.notices = [event for event in message.notices if event.code != "answer_cut"]
             return
         cut = NoticeEvent("answer_cut")
