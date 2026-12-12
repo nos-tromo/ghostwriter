@@ -10,7 +10,7 @@ SQLite on the `ghostwriter-data` volume (`ghostwriter/models.py`).
 | Table | Columns | Kept |
 |---|---|---|
 | `chats` | id, owner (the account), title (the first message's first line, or the owner's), created_at, updated_at, expires_at | until `expires_at` (90 days after the start, [retention.md](retention.md)) or the owner's delete |
-| `messages` | id, chat_id, position, role (`user`, `assistant`), content (the text sent, and the answer shown), created_at; for an answer also notices (a list of codes: `answer_cut`, `document_partial`, `document_unread`, `images_dropped`, `context_trimmed`, `context_thinned`, `tools_unavailable`; the two about a file also its file id and counts: how much was read, of how much, in which unit), context_estimate (the estimated tokens of the next prompt) and notices_expire_at (the deadline of the file details) | with the chat; the file details of a notice until `notices_expire_at`, the content deadline within `WORKBENCH_RETENTION_DAYS` (7), then only the code ([retention.md](retention.md)) |
+| `messages` | id, chat_id, position, role (`user`, `assistant`), content (the text sent, and the answer shown), created_at; for an answer also notices (a list of codes: `answer_cut`, `document_partial`, `document_unread`, `images_dropped`, `context_trimmed`, `context_thinned`, `reasoning_no_room`, `tools_unavailable`; the two about a file also its file id and counts: how much was read, of how much, in which unit), context_estimate (the estimated tokens of the next prompt) and notices_expire_at (the deadline of the file details) | with the chat; the file details of a notice until `notices_expire_at`, the content deadline within `WORKBENCH_RETENTION_DAYS` (7), then only the code ([retention.md](retention.md)) |
 | `tool_steps` | id, message_id, position, round, call_id, tool, arguments (the model's, code included), result (what the model read back, at most 16,896 characters), status, created_at, content_expires_at | `arguments` and `result` until `content_expires_at`, within `WORKBENCH_RETENTION_DAYS` (7); the rest with the chat |
 | `attachments` | id, chat_id, message_id, workbench_file_id, path, name, size, mime, kind (`document`, `image`, `media`), status (`processing`, `ready`, `failed`), render (the manifest: the page count, the pages without text and the sizes of the renders; for a clip its frame count, its length and whether it has a transcript), failure (a token), created_at, measure (a document's length: its count, unit, the characters a full read shows and whether the count was capped), measure_state (`pending`, `measured`, `none`; empty for a picture, a clip or a row from before schema 3) | with the chat, or until its owner takes it back before sending it; `render` and `measure` until the file period (7 days), then emptied ([retention.md](retention.md)) |
 | `results` | id, message_id, position, kind (`image`, `table`, `file`), workbench_file_id, path, name, mime, size, preview (a header and at most 5 rows), created_at, preview_expires_at | `preview` until `preview_expires_at`, within `WORKBENCH_RETENTION_DAYS` (7); the rest with the chat |
@@ -327,8 +327,9 @@ holds a code and, for a file, its workbench id and counts; the name is read from
 | `document_partial` | a `read_document` read a file of the chat only in part: the units of the parts the model was given (a part cut here is not counted) cover less than the measure's total, or, with none, the answer's `total_parts` where a part is one unit (`pdf`, `pptx`, `docx`, `odt`, `text`); a page or slide without text, which was looked at, counts as read. When a part the model was given was cut, here or by workbench, or had no span as its `units`, what was read of the file is not known to the unit: the notice carries the file alone, with no count | "Of 'name', 3 of 9 pages were read.", or without a count "A document was read only in part." |
 | `document_unread` | a `ready` document or clip attached to the question, or a picture while the turn does not see, that no call opened | "'name' was not read for this answer." |
 | `images_dropped` | the router refused a round's images, and it went again without them | a line under the answer |
-| `context_thinned` | the message's first round, the one the router took, sent earlier turns without their tool rounds: their answers stay, their tool calls and results are no longer sent | the composer's note for the chat's latest answer only, never under each answer |
-| `context_trimmed` | the message's first round, the one the router took, left earlier turns out of the prompt | the composer's note for the chat's latest answer only, never under each answer |
+| `context_thinned` | a round of the answer, the first it holds for, sent earlier turns without their tool rounds: their answers stay, their tool calls and results are no longer sent. A request the router refused tells nothing | the composer's note for the chat's latest answer only, never under each answer |
+| `context_trimmed` | a round of the answer, the first it holds for, left earlier turns out of the prompt, or had no room for the whole summary: the first round, a later one whose tool results took the room, or a Continue's. Told once per answer | the composer's note for the chat's latest answer only, never under each answer |
+| `reasoning_no_room` | a reasoning message was trimmed because the system prompt, the tools and the question alone fill the smaller budget of a reasoning round, while a round without reasoning would have room for earlier turns | the composer's note, instead of the trim, while the reasoning switch is on |
 | `tools_unavailable` | workbench is on, but its discovery offered the message's first round no tool; no file notice follows it, as its cause is said | a line under the answer; on the chat's latest answer with Try again (Regenerate) |
 | error `context` | the router refused a round, with no image left to drop, as longer than the model's context | the error line, in place of the model error |
 
@@ -345,10 +346,19 @@ above half after it (the summary's target is half the room left after the system
 and the ring counts those too). The SPA divides the estimate by the budget `GET /api/config` serves (`prompt_tokens`,
 or `reasoning_prompt_tokens` while the composer's reasoning switch is on), up to 100 %, as a ring beside the switch.
 From 80 % (`NEAR_FULL_RATIO`, decided on the unrounded share, so the ring and the note agree) the ring takes the
-warning colour. The composer's note then says that earlier parts will soon be summarised, with `GHOSTWRITER_SUMMARY`
-on; with it `off` it offers a new chat. It also offers a new chat after a trim (`context_trimmed`), summaries on or
-off, and says when tool results of earlier messages are no longer sent (`context_thinned`). An empty chat, and an
-answer stored before estimates were kept, show no ring.
+warning colour. An empty chat, and an answer stored before estimates were kept, show no ring.
+
+**The composer's note.** One line above the composer, for the state that matters most, in this order:
+
+1. `reasoning_no_room` while the reasoning switch is on: the context window is too small for this chat with reasoning.
+   The note offers to turn reasoning off. With the switch off the cause is gone, and neither it nor the trim is said.
+2. `context_trimmed` while the ring is at 80 % or more: earlier messages no longer fit in the context window, with
+   **New chat**.
+3. Nearly full: earlier messages will soon be summarised, or with `GHOSTWRITER_SUMMARY=off` will soon drop out, with
+   **New chat**. The same line says so when they are already sent without their tool results (`context_thinned`).
+4. `context_trimmed` below that: earlier messages did not fit for this answer, as a tool's results took their room.
+   The results are not counted again, so the next message has room, and no button is offered.
+5. `context_thinned` alone: earlier messages are in the context window without their tool results.
 
 **Continue.** On the chat's latest answer cut at its cap, Continue sends one more round to the router, as
 [above](#where-data-goes) (`POST /api/chats/{id}/messages/{message_id}/continue`, recorded as `chat.continue`), and
@@ -366,7 +376,7 @@ wall (`GHOSTWRITER_MESSAGE_WALL`) starts once the passes have ended, so a summar
 message stopped during the summary runs no answer round and ends as a stop, never as the `model` error. The newest
 earlier turn stays verbatim where it fits. The summary sits in the system message in a labelled block, cut to a
 quarter of the round's budget, and to the room the system prompt, the tools and the current turn leave, so that it
-never takes a request over the budget (left out when nothing of it fits; neither cut is a notice). A cut ends at a
+never takes a request over the budget (left out when nothing of it fits; either cut is told as a trim). A cut ends at a
 blank line in the last quarter of its room, else at the last line break, so that a record written as one long list
 keeps its heading and most of its entries. The block's own tags (any case, with attributes or text inside) are taken
 out of its text before it is stored and again as it is sent. The summariser is asked for exactly two sections, each
@@ -379,6 +389,19 @@ way, and the divider shows it as stored. The summariser sees no tool arguments, 
 Continue reads the summary but never compacts; Regenerate keeps it. With `GHOSTWRITER_SUMMARY=off` only the call is
 gone: thinning and `context_thinned` stay, and a chat that outgrows the context is trimmed. The summary is lossy:
 details of very old turns fade, though the turns stay stored and readable by the user.
+
+**When nothing is summarised.** A chat always goes on, but in these cases earlier turns are left out of the prompt
+instead of being folded into the summary:
+
+| Case | What happens | Told |
+|---|---|---|
+| The system prompt, the tools and the question alone fill the budget: a very long question, or a small context with reasoning, which keeps 12,000 tokens for its answer | no summary could make room, so none is made; every earlier turn is left out | `context_trimmed`, and `reasoning_no_room` where a round without reasoning would have room |
+| A pass failed, wrote nothing or was stopped | nothing of it is stored; the next message tries again | `context_trimmed` |
+| More than `MAX_SUMMARY_PASSES` passes are needed (a long chat's first time) | what the passes did not reach is left out; the next message goes on folding | `context_trimmed` |
+| `GHOSTWRITER_SUMMARY=off` | earlier turns are thinned, then left out | `context_thinned`, `context_trimmed` |
+| A later round's tool results need the room: a compaction runs only before the first round | the oldest turns give way for the rest of the answer; the next message has them again, or folds them | `context_trimmed`, with that round |
+| Continue, which never compacts | the answer so far may take the room of earlier turns | `context_trimmed` |
+| The message and its tool results are too large on their own | the router refuses the round | the `context` error |
 
 **What a notice leaves behind.** A notice's file id and counts are made with the answer, and go at the content
 deadline ([retention.md](retention.md)): after it the answer serves the code, with a line that names neither the

@@ -52,10 +52,11 @@ An answer carries notices, stored with it: `answer_cut` (it ended at its token
 cap, and the latest such answer offers Continue), `document_partial` and
 `document_unread` (a file was read only in part, or an attachment of the
 question not at all), `images_dropped`, `context_thinned` (earlier turns sent
-without their tool rounds), `context_trimmed` (earlier turns left out) and
-`tools_unavailable` (workbench on, but no tool offered: the prompt asks the
-model to have the message sent again, and the latest such answer offers Try
-again); an answer the router refuses for the model's context ends in the
+without their tool rounds), `context_trimmed` (earlier turns left out, in
+whichever round), `reasoning_no_room` (trimmed only because the message
+reasons) and `tools_unavailable` (workbench on, but no tool offered: the prompt
+asks the model to have the message sent again, and the latest such answer offers
+Try again); an answer the router refuses for the model's context ends in the
 `context` error. A document
 workbench has measured (0.10.0) is known to be longer than one prompt, so its
 tile warns and the model is told to page. The composer shows how full the
@@ -177,7 +178,7 @@ context is, a ring, from the estimate stored with the last answer. Reference:
 | `ghostwriter/agent/notices.py` | `NoticeEvent` (the live frame with a file's name, the stored form without it), `Reading` (what a message's calls opened and read: `document_partial`, `document_unread`), `SentFile`, `to_open` (the question's files the model reads only through a tool), `covered` (the union of the units read) |
 | `ghostwriter/agent/summary.py` | the chat's summary: `fold_plan` (how many of the oldest turns to fold), `pass_batches` (the turns of each pass, within a round's budget), `turn_record` and `summary_messages` (what the summariser sees), `summary_text` (the output kept), `summary_sections` (the two-section shape, which picks the summary's block) |
 | `ghostwriter/agent/stream.py`, `reasoning.py` | one streamed round; reasoning stripped (docint's) |
-| `ghostwriter/agent/context.py` | the prompt fitted to the budget; follow-ups replayed in two passes, the thinning (each earlier turn taken in its base form, bare, newest first, then raised to the richest form that fits); `FitReport` (the earlier turns there were, those replayed and `thinned_turns`, from the first round); `with_summary` (the summary's block in the system message, cut to its room), `strip_tags` (the block's tags out of a summary), `cut_at_paragraph` (counted as a prompt counts), `base_tokens` (a turn in its base form, as the fold plan sizes it); `next_prompt_tokens` and `finished_turn` (the estimate of the next prompt, counted as `fit` sizes); `continuation` (a continued turn's messages); `LONGER_THAN_A_PROMPT` in a document's line |
+| `ghostwriter/agent/context.py` | the prompt fitted to the budget; follow-ups replayed in two passes, the thinning (each earlier turn taken in its base form, bare, newest first, then raised to the richest form that fits); `FitReport` (the earlier turns there were, those replayed, `thinned_turns` and `summary_cut`, of every round); `with_summary` (the summary's block in the system message, cut to its room), `strip_tags` (the block's tags out of a summary), `cut_at_paragraph` (counted as a prompt counts), `base_tokens` (a turn in its base form, as the fold plan sizes it); `next_prompt_tokens` and `finished_turn` (the estimate of the next prompt, counted as `fit` sizes); `continuation` (a continued turn's messages); `LONGER_THAN_A_PROMPT` in a document's line |
 | `ghostwriter/agent/images.py` | image refs, their token estimate, the notes where one gives way, the `ImageBank` and `materialise` (refs to data URLs, as a round goes out) |
 | `ghostwriter/agent/tools.py` | tools as OpenAI functions; arguments read; what the model reads back; `final_outputs` (the files of an answer that become its cards when it ends: its results, as many as there are, never the versions before them) |
 | `ghostwriter/agent/prompt.py` | the system prompt; `FILES` (work on the attached files with the tools, in this answer); `UNREACHABLE` (workbench on, no tool: ask to send again); `PAGING` (read a long document in parts, say which); `SEARCH` (search a long document for the topics asked about first, while `search_files` is offered); `RESULTS` (files are shown when the answer ends, the results only; name them after the last call); `CONTINUE` (the instruction for a provider that does not go on in the answer's own message); `SUMMARY_BLOCK` (a summary of the two sections, its first, the user's requests, binding) and `SUMMARY_RECORD_BLOCK` (any other shape, a record alone); `SUMMARISE` (a summary pass's instruction) |
@@ -194,7 +195,7 @@ context is, a ring, from the estimate stored with the last answer. Reference:
 | `frontend/src/components/AttachmentImage.tsx` | a sent picture in the user's bubble, opening full size in a lightbox |
 | `frontend/src/components/NoticeLines.tsx` | an answer's notices as lines under it, Continue on the latest `answer_cut` |
 | `frontend/src/components/SummaryDivider.tsx` | the divider after the message the summary ends at, opening to the summary |
-| `frontend/src/components/ContextNote.tsx`, `hooks/useContextUse.ts`, `lib/context.ts` | the composer's note (nearly full: "will soon be summarised" with summaries on; thinned: tool results of earlier messages are no longer sent; trimmed), with a New chat button only after a trim, or when nearly full with summaries off; the ring's ratio from the last answer's estimate, `NEAR_FULL_RATIO` |
+| `frontend/src/components/ContextNote.tsx`, `hooks/useContextUse.ts`, `lib/context.ts` | the composer's note, one line for the state that matters most (no room with reasoning, offering to turn it off; trimmed and still nearly full; nearly full, "will soon be summarised" with summaries on; trimmed for this answer alone; thinned), with a New chat button only where a trim lasts, or when nearly full with summaries off; the ring's ratio from the last answer's estimate, `NEAR_FULL_RATIO` |
 | `frontend/src/i18n/` | en and de with key parity; German uses "Sie" |
 | `frontend/nginx/` | sub-path, the stream, body caps, security headers |
 
@@ -278,12 +279,15 @@ the sweep. Never add workers or replicas.
    the message's `ImageBank` (memory, for one message), and only `materialise`,
    just before the model call, swaps each ref for its label and a data URL, in a
    new list. A round the router refuses with images before any text goes once
-   more without them, and the turn goes on as without sight. The message's first
-   round fills a `FitReport` (the earlier turns there were, those replayed and
-   those thinned; filled again for the try without images): a request the router
-   took that sent earlier turns without their tool rounds tells
-   `context_thinned`, and one that left earlier turns out then tells
-   `context_trimmed`, each once, before any text. A refusal for the model's
+   more without them, and the turn goes on as without sight. Every round, a
+   Continue's too, fills a `FitReport` (the earlier turns there were, those
+   replayed, those thinned, and whether the summary was cut; filled again for
+   the try without images): a request the router took that sent earlier turns
+   without their tool rounds tells `context_thinned`, and one that left earlier
+   turns out or cut the summary then tells `context_trimmed`, each once per
+   answer, before that round's text. A reasoning message whose question leaves
+   no room (`_Request.room`), where a round without thinking would have some,
+   tells `reasoning_no_room` after its trim. A refusal for the model's
    context (`_refuses_context`: a 400 or 413 naming the context) goes the same
    way once without images, and ends the turn with the `context` error when none
    were sent or it is refused again; the log then names
@@ -298,10 +302,11 @@ the sweep. Never add workers or replicas.
    last), with a keep-alive comment every 15 s. A `notice` is a code with every
    detail it has, a file's name included (`file_id`, `name`, `read`, `total`,
    `unit`; stored without the name, which is read from the attachment when the
-   answer is served): `tools_unavailable`, `context_thinned` (earlier turns sent
-   without their tool rounds) and `context_trimmed` before any text;
-   `images_dropped` where it happens; `answer_cut` after the text, when the last
-   round, one without calls, ended at its token cap; then, once the rounds have
+   answer is served): `tools_unavailable` before any text; `context_thinned`,
+   `context_trimmed` and `reasoning_no_room` before the text of the first round
+   they hold for; `images_dropped` where it happens; `answer_cut` after the
+   text, when the last round, one without calls, ended at its token cap; then,
+   once the rounds have
    ended (a stop or a model error too), the answer's `result` cards: a file a
    call wrote is no card and cannot be downloaded while the answer is at work,
    and then its results are given, as many as there are, never the versions
@@ -323,7 +328,8 @@ the sweep. Never add workers or replicas.
    once a compaction's passes have ended, so a summary takes none of the tools'
    time; a message stopped during the summary runs no round and ends as a stop,
    never the `model` error. Each round, each call not sent and each round
-   offered no tools is logged with its reason. `final` carries
+   offered no tools is logged with its reason, a round also with its prompt's
+   tokens as the router counted them and as `fit` estimated them. `final` carries
    `context_estimate`, the estimated tokens of the next prompt, as stored with
    the answer (`null` for a turn stopped before it began). A stop or a
    disconnect sets the turn's event: the call in flight finishes and is stored,
