@@ -29,6 +29,7 @@ export const en = {
   'chat.empty_text_only': 'Ask anything.',
   'chat.loading_messages': 'Loading the chat…',
   'chat.summarising': 'Summarising earlier messages…',
+  'chat.scroll_to_bottom': 'Scroll to the latest message',
   'chat.answer_pending': 'Working on an answer…',
   'chat.thinking': 'thinking…',
   'chat.regenerate': 'Regenerate',
