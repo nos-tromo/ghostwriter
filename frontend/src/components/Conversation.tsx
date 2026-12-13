@@ -1,10 +1,9 @@
-import { Fragment, useState, type DragEvent, type ReactNode } from 'react'
-import { EmptyState, Spinner } from '@infra/ui'
+import { Fragment, useLayoutEffect, useState, type DragEvent, type ReactNode } from 'react'
+import { EmptyState, ScrollToBottomButton, Spinner, useStickToBottom } from '@infra/ui'
 import { ApiError } from '../api/client'
 import type { AppConfig, ErrorFrame, MessageOut } from '../api/types'
 import type { ChatStream, StreamFailure } from '../hooks/useChatStream'
 import { useChat } from '../hooks/useChats'
-import { useStickToBottom } from '../hooks/useStickToBottom'
 import type { Strings } from '../i18n'
 import { useT } from '../i18n/LanguageContext'
 import { DraftView, MessageView, PendingUser } from './MessageView'
@@ -61,6 +60,9 @@ function carriesFiles(event: DragEvent): boolean {
 /**
  * A chat's messages, the answer being written below them, and why the last
  * one ended early; the view follows new text while the user is at its bottom.
+ * Scrolled up, an arrow above the composer leads back to the latest message,
+ * and a turn that starts (a message sent, a regenerate, a continue) takes the
+ * view there too.
  *
  * A chat with no messages invites a question, and a document only while
  * attachments are on. A regenerate's draft stands where the answer it
@@ -88,7 +90,14 @@ export function Conversation({
   const t = useT()
   const chat = useChat(chatId)
   const [dragging, setDragging] = useState(false)
-  const { ref, onScroll } = useStickToBottom<HTMLDivElement>(stream.draft ?? stream.pendingUser ?? chat.data)
+  const { ref, onScroll, atBottom, scrollToBottom } = useStickToBottom<HTMLDivElement>(
+    stream.draft ?? stream.pendingUser ?? chat.data,
+  )
+  const { streaming } = stream
+  // Only as a turn starts: who scrolls up while it is written stays there.
+  useLayoutEffect(() => {
+    if (streaming) scrollToBottom('instant')
+  }, [streaming, scrollToBottom])
   const fileDays = config.file_retention_days
 
   let messages = chat.data?.messages ?? []
@@ -155,6 +164,16 @@ export function Conversation({
           {stream.draft && <DraftView chatId={chatId} draft={stream.draft} fileDays={fileDays} />}
           {failure && <FailureLine failure={failure} />}
         </div>
+      </div>
+      {/* No height of its own: it holds the arrow above the composer, over the messages. */}
+      <div className="relative">
+        {!atBottom && (
+          <ScrollToBottomButton
+            label={t('chat.scroll_to_bottom')}
+            onClick={() => scrollToBottom()}
+            className="absolute bottom-3 left-1/2 -translate-x-1/2"
+          />
+        )}
       </div>
       {composer}
     </div>

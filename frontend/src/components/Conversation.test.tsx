@@ -1036,3 +1036,90 @@ describe('the summary divider', () => {
     expect(button).toHaveTextContent('03.12.2026')
   })
 })
+
+describe('the way back to the latest message', () => {
+  const CHAT_URL = 'GET /ghostwriter/api/chats/c1'
+  const LONG = [
+    message({ id: 'm1', role: 'user', content: 'Was steht im Protokoll?' }),
+    message({ id: 'm2', role: 'assistant', content: 'Drei Termine.' }),
+  ]
+
+  /** The element the messages scroll in, given a layout jsdom does not do: 1000px in a 300px view. */
+  async function scroller() {
+    const element = (await screen.findByText('Drei Termine.')).closest<HTMLElement>('.overflow-y-auto')
+    if (element === null) throw new Error('the messages are in no scroller')
+    Object.defineProperty(element, 'scrollHeight', { value: 1000, configurable: true })
+    Object.defineProperty(element, 'clientHeight', { value: 300, configurable: true })
+    return element
+  }
+
+  function scrollTo(element: HTMLElement, top: number) {
+    element.scrollTop = top
+    fireEvent.scroll(element)
+  }
+
+  it('is an arrow shown only while the view is not at its bottom', async () => {
+    serve({ [CHAT_URL]: detail(LONG) })
+    renderWithClient(<StreamedConversation chatId="c1" config={CONFIG} reasoning={false} />)
+    const view = await scroller()
+    expect(screen.queryByRole('button', { name: 'Scroll to the latest message' })).not.toBeInTheDocument()
+
+    scrollTo(view, 200)
+    const arrow = screen.getByRole('button', { name: 'Scroll to the latest message' })
+    // Over the messages, not among them: it must not scroll away with the text.
+    expect(view).not.toContainElement(arrow)
+
+    const glide = vi.fn()
+    view.scrollTo = glide
+    fireEvent.click(arrow)
+    expect(glide).toHaveBeenCalledExactlyOnceWith({ top: 1000, behavior: 'smooth' })
+    expect(screen.queryByRole('button', { name: 'Scroll to the latest message' })).not.toBeInTheDocument()
+  })
+
+  it('is named in German', async () => {
+    serve({ [CHAT_URL]: detail(LONG) })
+    renderWithClient(
+      <LanguageContext value="de">
+        <StreamedConversation chatId="c1" config={CONFIG} reasoning={false} />
+      </LanguageContext>,
+    )
+    scrollTo(await scroller(), 200)
+    expect(screen.getByRole('button', { name: 'Zur neuesten Nachricht' })).toBeInTheDocument()
+  })
+
+  it('is taken for the user when a message is sent, and only then while an answer is written', async () => {
+    const sse = sseStream()
+    serve({
+      [CHAT_URL]: detail(LONG),
+      'GET /ghostwriter/api/chats': [CHAT],
+      'POST /ghostwriter/api/chats/c1/messages': () => sse.response(),
+    })
+    renderWithClient(
+      <StreamedConversation
+        chatId="c1"
+        config={CONFIG}
+        reasoning={false}
+        composer={(stream) => (
+          <button type="button" onClick={() => void stream.send('Und wann?', [], false)}>
+            Ask
+          </button>
+        )}
+      />,
+    )
+    const view = await scroller()
+    scrollTo(view, 200)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    await screen.findByText('Und wann?')
+    expect(view.scrollTop).toBe(1000)
+    expect(screen.queryByRole('button', { name: 'Scroll to the latest message' })).not.toBeInTheDocument()
+
+    // Scrolled up again to read: the text that arrives leaves the view there.
+    scrollTo(view, 150)
+    sse.push('start', { message_id: 'm4', user_message_id: 'm3' })
+    sse.push('token', { text: 'Am Montag.' })
+    await screen.findByText('Am Montag.')
+    expect(view.scrollTop).toBe(150)
+    expect(screen.getByRole('button', { name: 'Scroll to the latest message' })).toBeInTheDocument()
+  })
+})

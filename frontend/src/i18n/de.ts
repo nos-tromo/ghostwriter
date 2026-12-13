@@ -31,6 +31,7 @@ export const de: Strings = {
   'chat.empty_text_only': 'Fragen Sie, was Sie möchten.',
   'chat.loading_messages': 'Chat wird geladen…',
   'chat.summarising': 'Ältere Nachrichten werden zusammengefasst…',
+  'chat.scroll_to_bottom': 'Zur neuesten Nachricht',
   'chat.answer_pending': 'Antwort wird erstellt…',
   'chat.thinking': 'denkt nach…',
   'chat.regenerate': 'Neu erzeugen',
