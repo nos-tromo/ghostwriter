@@ -231,6 +231,76 @@ describe('MarkdownProse formulas', () => {
     warn.mockRestore()
   })
 
+  it('shows a formula in a link\'s text as written, so the link reads as what is seen', () => {
+    const { container } = render(
+      <MarkdownProse text={'[$\\text{https://bank.example.invalid}$](https://example.invalid/x) und [$y$-Wert](https://example.invalid/y)'} />,
+    )
+    expect(container.querySelector('.katex')).toBeNull()
+    expect(container).toHaveTextContent(
+      '$\\text{https://bank.example.invalid}$ (https://example.invalid/x) und $y$-Wert (https://example.invalid/y)',
+    )
+  })
+
+  it('lets no part of a formula paint outside its own box', () => {
+    const { container } = render(<MarkdownProse text={'Sei $a = b + c\\kern-9em d$ und $$e = \\smash{\\raisebox{9em}{f}}$$'} />)
+    const bases = Array.from(container.querySelectorAll('.katex-base'))
+    expect(bases.length).toBeGreaterThan(3)
+    for (const base of bases) {
+      const style = base.getAttribute('style') ?? ''
+      expect(style).toMatch(/overflow:\s*clip/)
+      // The clip leaves a glyph's overhang its room, and that room moves nothing.
+      expect(style).toMatch(/padding:\s*0\.25em/)
+      expect(style).toMatch(/margin:\s*-0\.25em/)
+    }
+  })
+
+  it.each([
+    '$\\kern-900em x$',
+    '$x\\hspace{-900em}y$',
+    '$\\raisebox{-900em}{x}$',
+    '$\\rule[-900em]{1em}{1em}$',
+    '$\\rule{-900em}{1em}$',
+    '$$\\begin{array}{c}a\\\\[-900em]b\\end{array}$$',
+  ])('shows a formula that asks for a length far beyond any formula as written: %s', (text) => {
+    const { container } = render(<MarkdownProse text={`Hier ${text} Ende`} />)
+    expect(container.querySelector('.katex')).toBeNull()
+    expect(container).toHaveTextContent(`Hier ${text} Ende`)
+  })
+
+  it('shows a formula whose line break pulls the next line upward as written', () => {
+    const { container } = render(<MarkdownProse text={'Oben\n\nHier $a \\\\[-5em] b$ Ende'} />)
+    expect(container.querySelector('.katex')).toBeNull()
+    expect(container).toHaveTextContent('Hier $a \\\\[-5em] b$ Ende')
+  })
+
+  it('sets a formula with a line break, a tag and a tall array', () => {
+    const rows = Array.from({ length: 30 }, (_, row) => `a_{${row}} &= b`).join(' \\\\ ')
+    const { container } = render(
+      <MarkdownProse text={`$a \\\\ b$ und $$c \\\\[1em] d \\tag{1}$$ sowie $$\\begin{aligned} ${rows} \\end{aligned}$$`} />,
+    )
+    expect(container.querySelectorAll('.katex')).toHaveLength(3)
+  })
+
+  it.each(['$x\\!y$', '$a\\kern-0.2em b$', '$\\raisebox{-0.5em}{y}$', '$a\\mathrlap{/}b$', '$\\sqrt{x}\\xrightarrow{a}\\colorbox{yellow}{y}$'])(
+    'sets a formula with the small shifts everyday notation uses: %s',
+    (text) => {
+      const { container } = render(<MarkdownProse text={`Hier ${text} Ende`} />)
+      expect(container.querySelectorAll('.katex')).toHaveLength(1)
+    },
+  )
+
+  it.each([
+    ['a part outside every box', '<span class="katex"><span class="katex-html"><span class="other">x</span></span></span>'],
+    ['bare text between the boxes', '<span class="katex"><span class="katex-html">x<span class="katex-base">y</span></span></span>'],
+    ['no part KaTeX is known to write', '<span class="other">x</span>'],
+  ])('shows a formula as written when KaTeX\'s markup has %s', (name, html) => {
+    const set = vi.spyOn(katex, 'renderToString').mockReturnValueOnce(html)
+    const { container } = render(<MarkdownProse text={`Hier $q_{${name.length}}^{6}$ Ende`} />)
+    expect(container).toHaveTextContent(`Hier $q_{${name.length}}^{6}$ Ende`)
+    expect(container.querySelector('.other, .katex')).toBeNull()
+    set.mockRestore()
+  })
+
   it('sets a formula once, however often the text around it changes', () => {
     const set = vi.spyOn(katex, 'renderToString')
     const { container, rerender } = render(<MarkdownProse text={'Sei $q_7$'} />)
