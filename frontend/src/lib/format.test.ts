@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { clipKind, screenshotName } from './format'
+import { clipKind, formatDate, screenshotName } from './format'
 
 describe('screenshotName', () => {
   const at = new Date(2026, 10, 20, 9, 5, 7)
@@ -27,5 +27,13 @@ describe('clipKind', () => {
     expect(clipKind('voice-memo.opus')).toBe('audio')
     expect(clipKind('harbour-tour.mkv')).toBe('video')
     expect(clipKind('harbour-tour.WEBM')).toBe('video')
+  })
+})
+
+describe('formatDate', () => {
+  it('formats a date in the language of the app', () => {
+    const iso = '2026-12-03T12:00:00Z'
+    expect(formatDate(iso, 'en')).toBe('Dec 3, 2026')
+    expect(formatDate(iso, 'de')).toBe('03.12.2026')
   })
 })

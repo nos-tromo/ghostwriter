@@ -30,6 +30,7 @@ export const de: Strings = {
   'chat.empty': 'Fragen Sie, was Sie möchten, oder hängen Sie ein Dokument an.',
   'chat.empty_text_only': 'Fragen Sie, was Sie möchten.',
   'chat.loading_messages': 'Chat wird geladen…',
+  'chat.summarising': 'Ältere Nachrichten werden zusammengefasst…',
   'chat.answer_pending': 'Antwort wird erstellt…',
   'chat.thinking': 'denkt nach…',
   'chat.regenerate': 'Neu erzeugen',
@@ -75,10 +76,22 @@ export const de: Strings = {
   'composer.stop': 'Stopp',
 
   // how full the chat's context is: the ring at the composer, and the note above it
-  'context.meter': 'ca. {n} % des Kontexts belegt',
-  'context.nearly_full':
-    'Dieser Chat ist fast so lang, wie das Modell auf einmal lesen kann. Für ein neues Thema beginnen Sie besser einen neuen Chat.',
-  'context.trimmed': 'Ältere Teile dieses Chats werden nicht mehr an das Modell geschickt.',
+  'context.meter': 'Kontextfenster: ca. {n} % belegt',
+  'context.nearly_full': 'Kontextfenster fast voll – ältere Nachrichten fallen bald heraus.',
+  'context.nearly_full_thinned':
+    'Kontextfenster fast voll – ältere Nachrichten sind nur noch ohne Tool-Ergebnisse darin und fallen bald heraus.',
+  'context.nearly_full_summary': 'Kontextfenster fast voll – ältere Nachrichten werden bald zusammengefasst.',
+  'context.nearly_full_summary_thinned':
+    'Kontextfenster fast voll – ältere Nachrichten sind nur noch ohne Tool-Ergebnisse darin und werden bald zusammengefasst.',
+  'context.thinned': 'Ältere Nachrichten sind nur noch ohne Tool-Ergebnisse im Kontextfenster.',
+  'context.trimmed': 'Ältere Nachrichten passen nicht mehr ins Kontextfenster.',
+  'context.trimmed_once': 'Für diese Antwort passten ältere Nachrichten nicht ins Kontextfenster.',
+  'context.no_room_reasoning': 'Mit Reasoning reicht das Kontextfenster nicht – ältere Nachrichten fehlen dem Modell.',
+  'context.reasoning_off': 'Reasoning ausschalten',
+
+  // the divider where earlier messages were summarised
+  'summary.divider': 'Ältere Nachrichten zusammengefasst · {date}',
+  'summary.explain': 'Die Nachrichten darüber liest das Modell nur noch als diese Zusammenfassung.',
 
   // a picture at full size
   'lightbox.close': 'Schließen',
@@ -151,7 +164,8 @@ export const de: Strings = {
   'error.model': 'Das Modell hat nicht geantwortet. Bitte erneut versuchen.',
   'error.audit': 'Die Antwort wurde abgebrochen, weil sie nicht protokolliert werden konnte.',
   'error.internal': 'Etwas ist schiefgelaufen.',
-  'error.context': 'Dieser Chat ist zu lang für das Modell. Beginnen Sie einen neuen Chat oder kürzen Sie Ihre Nachricht.',
+  'error.context':
+    'Diese Anfrage passt nicht ins Kontextfenster. Kürzen Sie Ihre Nachricht oder beginnen Sie einen neuen Chat.',
   'error.not_stored': 'Die Antwort konnte nicht gespeichert werden.',
   'error.lost': 'Die Verbindung ist abgebrochen. Die Antwort wird so weit gezeigt, wie sie gespeichert wurde.',
 

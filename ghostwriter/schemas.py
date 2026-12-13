@@ -12,9 +12,18 @@ AttachmentKind = Literal["document", "image", "media"]
 AttachmentStatus = Literal["processing", "ready", "failed"]
 #: What an answer tells the user of itself: ``answer_cut``, ``document_partial``, ``document_unread``,
 #: ``images_dropped`` and ``tools_unavailable`` (workbench on, but no tool offered) belong to the answer,
-#: ``context_trimmed`` to the chat.
+#: ``context_trimmed`` (earlier turns left out, or the summary not sent whole), ``context_thinned`` (earlier turns sent
+#: without their tool rounds) and ``reasoning_no_room`` (a reasoning message left no room for any earlier turn, where
+#: one without reasoning would have room) to the chat.
 NoticeCode = Literal[
-    "answer_cut", "document_partial", "document_unread", "images_dropped", "context_trimmed", "tools_unavailable"
+    "answer_cut",
+    "document_partial",
+    "document_unread",
+    "images_dropped",
+    "context_trimmed",
+    "context_thinned",
+    "reasoning_no_room",
+    "tools_unavailable",
 ]
 #: What a document's length is counted in.
 MeasureUnit = Literal["page", "slide", "paragraph", "row", "line"]
@@ -198,6 +207,22 @@ class MessageOut(BaseModel):
     context_estimate: int | None = None
 
 
+class SummaryOut(BaseModel):
+    """A chat's rolling summary.
+
+    Attributes:
+        through: The id of the last message it covers.
+        content: Its text.
+        turns: How many turns it covers.
+        created_at: When it was written.
+    """
+
+    through: str
+    content: str
+    turns: int
+    created_at: datetime
+
+
 class ChatDetail(BaseModel):
     """A chat as its owner opens it.
 
@@ -207,9 +232,11 @@ class ChatDetail(BaseModel):
         pending_attachments: Files attached and not yet sent with a message.
         answering: Whether a turn holds the chat, read at the time of the read and never stored: once it is
             ``False``, the answer it wrote is stored.
+        summary: The chat's rolling summary, if it has one.
     """
 
     chat: ChatOut
     messages: list[MessageOut]
     pending_attachments: list[AttachmentOut]
     answering: bool = False
+    summary: SummaryOut | None = None

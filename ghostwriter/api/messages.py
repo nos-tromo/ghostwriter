@@ -8,10 +8,11 @@ are ``start`` (the stored question's and answer's ids), always first, then ``tok
 stream carries a keep-alive comment every 15 s, which is no frame. ``notice`` names by its
 ``code`` what the user is told of the answer, with every detail it has (``file_id``, ``name``,
 ``read``, ``total``, ``unit``) and only those, the file's name included
-(:meth:`~ghostwriter.agent.notices.NoticeEvent.frame`): ``context_trimmed``, before any text,
-the first round left earlier turns out; ``images_dropped``, the model refused a round's images
-and it went again without them; ``answer_cut``, after the text, the last round ended at its
-token cap; then ``document_partial``, an attachment of the chat was read only in part, and
+(:meth:`~ghostwriter.agent.notices.NoticeEvent.frame`): ``context_thinned``, a round sent earlier turns without
+their tool rounds; ``context_trimmed``, a round left earlier turns out; ``reasoning_no_room``, after it, the
+message's reasoning took their room; each before the text of the first round it holds for; ``images_dropped``,
+the model refused a round's images and it went again without them; ``answer_cut``, after the text, the last round
+ended at its token cap; then ``document_partial``, an attachment of the chat was read only in part, and
 ``document_unread``, one of the question was not opened, before an ``error``. ``error`` names
 by its ``code`` why the answer ended early: ``model``, ``audit``, ``internal``, or ``context``,
 the router refused a round as longer than the model's context, with no image left to drop. A
@@ -26,13 +27,14 @@ Continue (``POST /{chat_id}/messages/{message_id}/continue``) goes on with the c
 round ended at the length limit (it carries ``answer_cut``): one round, without tools or thinking, whose text is
 appended to the same answer, with the same frames. ``start`` and ``final`` name that answer and no question
 (``user_message_id`` is ``null``), and the tokens are the appended text only. The answer keeps its other notices;
-``answer_cut`` is told again, after the text, unless the round ended cleanly below the cap. Any other answer, a
-question, or an unknown id is 409 ``not_continuable``.
+``answer_cut`` is told again, after the text, unless the round wrote text and ended cleanly below the cap. Any other
+answer, a question, or an unknown id is 409 ``not_continuable``.
 
 A turn is recorded as one primary event, written before anything is stored (``collect`` /
 ``chat.message``, ``modify`` / ``chat.regenerate``, or ``modify`` / ``chat.continue``), with a child per model round
 (``ai_call`` / ``chat.answer``, naming how many images it sent; a round sent again without its
-images has two) and one per call sent to workbench (``disclose`` / ``chat.tool``): references
+images has two), one per summary pass before the first round (``ai_call`` / ``chat.summary``, aimed at the answer;
+a continuation makes none) and one per call sent to workbench (``disclose`` / ``chat.tool``): references
 only. A record that cannot be written stops the answer with the ``audit`` error frame; a step
 it left running is then ended by its own ``error`` frame.
 """
@@ -56,6 +58,7 @@ from ghostwriter.agent.loop import (
     AgentLoop,
     ErrorEvent,
     ResultEvent,
+    StatusEvent,
     StepEvent,
     TokenEvent,
     Turn,
@@ -234,6 +237,38 @@ class OperationTurnAudit(TurnAudit):
             outcome=outcome,
         )
 
+    @override
+    def summarised(self, *, pass_no: int, turns: int, done: RoundDone | None, outcome: Literal["ok", "error"]) -> None:
+        """Record a summary pass once its call ended: ``ai_call`` / ``chat.summary``, the output by its hash only.
+
+        Args:
+            pass_no: The pass, from 1.
+            turns: The turns it folds.
+            done: How its call ended; ``None`` when it failed.
+            outcome: ``ok``, or ``error`` for a failed call.
+        """
+        if done is None:
+            ai = AiCall(model_alias=self._text_model)
+            ended: dict[str, object] = {"finish_reason": None, "stopped": self._cancel.is_set()}
+        else:
+            ai = AiCall(
+                model_alias=self._text_model,
+                model_id=done.model_id,
+                output_sha256=sha256_text(done.text),
+                input_tokens=done.input_tokens,
+                output_tokens=done.output_tokens,
+            )
+            ended = {"finish_reason": done.finish_reason, "stopped": done.stopped}
+        self._op.child(
+            "ai_call",
+            "chat.summary",
+            target=Target(kind="message", ids=(self._answer_id,)),
+            criteria={"pass": pass_no, "turns": turns, **ended},
+            recipient="inference:chat",
+            ai=ai,
+            outcome=outcome,
+        )
+
 
 def _frame(event: TurnEvent) -> str:
     """Write a turn's event as its frame.
@@ -252,6 +287,8 @@ def _frame(event: TurnEvent) -> str:
         return sse_frame("result", event.result.model_dump(mode="json"))
     if isinstance(event, NoticeEvent):
         return sse_frame("notice", event.frame())
+    if isinstance(event, StatusEvent):
+        return sse_frame("status", {"state": event.state})
     if isinstance(event, ErrorEvent):
         return sse_frame("error", {"code": event.code, "message": event.message})
     raise TypeError(f"not a turn event: {type(event).__name__}")

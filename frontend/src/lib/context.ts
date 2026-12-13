@@ -1,7 +1,7 @@
 import type { AppConfig } from '../api/types'
 
-/** From this share of the budget a chat is nearly full: the ring turns to the warning colour and the note
- *  suggests a new chat. A frontend constant. */
+/** From this share of the budget a chat is nearly full: the ring turns to the warning colour and the note says
+ *  what happens next (earlier messages are summarised, or drop out with summaries off). A frontend constant. */
 export const NEAR_FULL_RATIO = 0.8
 
 /**

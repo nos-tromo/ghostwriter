@@ -24,34 +24,39 @@ Ghostwriter is the federation's chat assistant first: plain conversation is a
 full use of it, also with workbench off or unreachable (no tool is offered, and
 the composer hides the paperclip). Files are what it can also do: an attached
 document goes to workbench, which runs the tools over it and hands the results
-back as cards; no file is stored here. A FastAPI backend keeps the chats in
-SQLite; a React SPA (`@infra/ui`, nginx) is reached only through the edge
-gateway. Reasoning is a per-message switch in the composer, off by default; on
-vllm it sets `chat_template_kwargs.enable_thinking`, and the thinking is
-dropped (never shown, stored, replayed or recorded). A picture attached to a
-message, or a page or picture a tool shows, goes to the chat model as an image
-while it sees (`GHOSTWRITER_VISION`); the bytes live in memory for that one
-message. An attached Word, PowerPoint or OpenDocument text file is prepared too,
-so its pages and slides can be seen (workbench 0.8.1): it is `ready` at once and
-prepared in the background, so Send never waits for it. That holds because
-workbench converts in a gate of its own. From workbench 0.10.0 a measure has a
-gate of its own too, so Send never waits for an Office file or a measure while
-workbench's `GHOSTWRITER_WORKBENCH_SLOTS` is 4 or more, its default; at 3, a
-prepare, a conversion and a measure together take every slot. A video or audio
-clip is taken too, once Nextext is set and workbench is 0.9.0 or later: it goes
-to Nextext for one job, and its transcript and frames come back into workbench
-as derived files of the clip, which the model reads with `read_document` and
-looks at with `view_file`.
+back as cards; no file is stored here. A chat goes on as long as its owner
+wants: earlier turns are thinned in the prompt (tool rounds first), and when it
+still outgrows the context its oldest turns are summarised at Send into a
+rolling summary in the system message (`GHOSTWRITER_SUMMARY`). A FastAPI backend
+keeps the chats in SQLite; a React SPA (`@infra/ui`, nginx) is reached only
+through the edge gateway. Reasoning is a per-message switch in the composer, off
+by default; on vllm it sets `chat_template_kwargs.enable_thinking`, and the
+thinking is dropped (never shown, stored, replayed or recorded). A picture
+attached to a message, or a page or picture a tool shows, goes to the chat model
+as an image while it sees (`GHOSTWRITER_VISION`); the bytes live in memory for
+that one message. An attached Word, PowerPoint or OpenDocument text file is
+prepared too, so its pages and slides can be seen (workbench 0.8.1): it is
+`ready` at once and prepared in the background, so Send never waits for it. That
+holds because workbench converts in a gate of its own. From workbench 0.10.0 a
+measure has a gate of its own too, so Send never waits for an Office file or a
+measure while workbench's `GHOSTWRITER_WORKBENCH_SLOTS` is 4 or more, its
+default; at 3, a prepare, a conversion and a measure together take every slot. A
+video or audio clip is taken too, once Nextext is set and workbench is 0.9.0 or
+later: it goes to Nextext for one job, and its transcript and frames come back
+into workbench as derived files of the clip, which the model reads with
+`read_document` and looks at with `view_file`.
 
 What limits an answer is told to the user, never left to be guessed (design:
 `deploy/docs/superpowers/specs/2026-11-24-ghostwriter-limit-notices-design.md`).
 An answer carries notices, stored with it: `answer_cut` (it ended at its token
 cap, and the latest such answer offers Continue), `document_partial` and
 `document_unread` (a file was read only in part, or an attachment of the
-question not at all), `images_dropped`, `context_trimmed` and
-`tools_unavailable` (workbench on, but no tool offered: the prompt asks the
-model to have the message sent again, and the latest such answer offers Try
-again); an answer the router refuses for the model's context ends in the
+question not at all), `images_dropped`, `context_thinned` (earlier turns sent
+without their tool rounds), `context_trimmed` (earlier turns left out, in
+whichever round), `reasoning_no_room` (trimmed only because the message
+reasons) and `tools_unavailable` (workbench on, but no tool offered: the prompt
+asks the model to have the message sent again, and the latest such answer offers
+Try again); an answer the router refuses for the model's context ends in the
 `context` error. A document
 workbench has measured (0.10.0) is known to be longer than one prompt, so its
 tile warns and the model is told to page. The composer shows how full the
@@ -155,7 +160,7 @@ context is, a ring, from the estimate stored with the last answer. Reference:
 | `ghostwriter/utils/audit_*.py` | vendored from the hub's `configs/audit`; never edited |
 | `ghostwriter/db.py`, `models.py` | SQLite engine and pragmas, schema version, the tables |
 | `ghostwriter/schemas.py` | what the API serves; `expired` is computed at read time |
-| `ghostwriter/store.py` | `ChatStore`: every read and write, by owner; the content deadlines (an answer's notices and a document's measure too); `too_long` |
+| `ghostwriter/store.py` | `ChatStore`: every read and write, by owner; the content deadlines (an answer's notices and a document's measure too); `too_long`; the chat's one summary (`summary`, `set_summary`) and its anchor, the last message it covers, after which `past_turns` reads the turns |
 | `ghostwriter/turns.py` | `TurnRegistry`: at most one answer per chat |
 | `ghostwriter/sse.py` | SSE frames; docint's sync-generator bridge |
 | `ghostwriter/body_limit.py` | per-route body caps, as nginx's |
@@ -169,26 +174,28 @@ context is, a ring, from the estimate stored with the last answer. Reference:
 | `ghostwriter/retention.py` | the daily sweep (its first step is the Nextext reconcile, bounded, never stopping the chats) and the dry run |
 | `ghostwriter/log_cfg.py` | the stderr sink; quiet HTTP and SDK loggers |
 | `ghostwriter/agent/limits.py` | the caps per message |
-| `ghostwriter/agent/loop.py` | `AgentLoop`: rounds and tool calls within the caps; the notices it tells, `_refuses_context` (the `context` error), the estimate stored with every answer (`TurnOutcome`), and Continue (`Turn.continued`: one round, no tools, no thinking, appended in place) |
+| `ghostwriter/agent/loop.py` | `AgentLoop`: rounds and tool calls within the caps; `_compact` (the oldest turns folded into the summary at Send, before the first round, in passes each recorded with `TurnAudit.summarised` and then stored; `StatusEvent` `summarising`, then `answering`); the notices it tells, `_refuses_context` (the `context` error), the estimate stored with every answer (`TurnOutcome`), and Continue (`Turn.continued`: one round, no tools, no thinking, appended in place) |
 | `ghostwriter/agent/notices.py` | `NoticeEvent` (the live frame with a file's name, the stored form without it), `Reading` (what a message's calls opened and read: `document_partial`, `document_unread`), `SentFile`, `to_open` (the question's files the model reads only through a tool), `covered` (the union of the units read) |
+| `ghostwriter/agent/summary.py` | the chat's summary: `fold_plan` (how many of the oldest turns to fold), `pass_batches` (the turns of each pass, within a round's budget), `turn_record` and `summary_messages` (what the summariser sees), `summary_text` (the output kept), `summary_sections` (the two-section shape, which picks the summary's block) |
 | `ghostwriter/agent/stream.py`, `reasoning.py` | one streamed round; reasoning stripped (docint's) |
-| `ghostwriter/agent/context.py` | the prompt fitted to the budget; follow-ups replayed; `FitReport` (the earlier turns there were and those replayed, from the first round); `next_prompt_tokens` and `finished_turn` (the estimate of the next prompt, counted as `fit` sizes); `continuation` (a continued turn's messages); `LONGER_THAN_A_PROMPT` in a document's line |
+| `ghostwriter/agent/context.py` | the prompt fitted to the budget; follow-ups replayed in two passes, the thinning (each earlier turn taken in its base form, bare, newest first, then raised to the richest form that fits); `FitReport` (the earlier turns there were, those replayed, `thinned_turns` and `summary_cut`, of every round); `with_summary` (the summary's block in the system message, cut to its room), `strip_tags` (the block's tags out of a summary), `cut_at_paragraph` (counted as a prompt counts), `base_tokens` (a turn in its base form, as the fold plan sizes it); `next_prompt_tokens` and `finished_turn` (the estimate of the next prompt, counted as `fit` sizes); `continuation` (a continued turn's messages); `LONGER_THAN_A_PROMPT` in a document's line |
 | `ghostwriter/agent/images.py` | image refs, their token estimate, the notes where one gives way, the `ImageBank` and `materialise` (refs to data URLs, as a round goes out) |
 | `ghostwriter/agent/tools.py` | tools as OpenAI functions; arguments read; what the model reads back; `final_outputs` (the files of an answer that become its cards when it ends: its results, as many as there are, never the versions before them) |
-| `ghostwriter/agent/prompt.py` | the system prompt; `FILES` (work on the attached files with the tools, in this answer); `UNREACHABLE` (workbench on, no tool: ask to send again); `PAGING` (read a long document in parts, say which); `SEARCH` (search a long document for the topics asked about first, while `search_files` is offered); `RESULTS` (files are shown when the answer ends, the results only; name them after the last call); `CONTINUE` (the instruction for a provider that does not go on in the answer's own message) |
+| `ghostwriter/agent/prompt.py` | the system prompt; `FILES` (work on the attached files with the tools, in this answer); `UNREACHABLE` (workbench on, no tool: ask to send again); `PAGING` (read a long document in parts, say which); `SEARCH` (search a long document for the topics asked about first, while `search_files` is offered); `RESULTS` (files are shown when the answer ends, the results only; name them after the last call); `CONTINUE` (the instruction for a provider that does not go on in the answer's own message); `SUMMARY_BLOCK` (a summary of the two sections, its first, the user's requests, binding) and `SUMMARY_RECORD_BLOCK` (any other shape, a record alone); `SUMMARISE` (a summary pass's instruction) |
 | `ghostwriter/api/chats.py` | list, create, read, rename, delete |
-| `ghostwriter/api/messages.py` | send, regenerate and continue (SSE), stop |
+| `ghostwriter/api/messages.py` | send, regenerate and continue (SSE; the `status` frame around a compaction), stop |
 | `ghostwriter/api/files.py` | attachments and downloads |
 | `ghostwriter/api/speech.py` | `/api/transcribe`, only with speech input on |
 | `ghostwriter/api/meta.py` | `/api/whoami`, `/api/config` (with the prompt budgets, plain and reasoning) |
 | `frontend/src/api/` | `apiFetch` (the purpose on every request), routes, SSE reader |
-| `frontend/src/hooks/` | chats, the chat streams (one per chat, held above the open chat), attachments, the recorder, the stray-drop guard |
+| `frontend/src/hooks/` | chats, the chat streams (one per chat, held above the open chat; the draft reads "Summarising earlier messages" between the `status` frames), attachments, the recorder, the stray-drop guard |
 | `frontend/src/hooks/usePreview.ts` | a picture's render as an object URL, fetched once with the purpose; says when it is gone |
 | `frontend/src/components/` | chat list, conversation, trail, result cards, composer, retention note |
 | `frontend/src/components/AttachmentTiles.tsx` | the composer's tiles: uploading, processing (a clip: transcribing), ready, failed; preview and lightbox (a clip has neither: its icon only) |
 | `frontend/src/components/AttachmentImage.tsx` | a sent picture in the user's bubble, opening full size in a lightbox |
 | `frontend/src/components/NoticeLines.tsx` | an answer's notices as lines under it, Continue on the latest `answer_cut` |
-| `frontend/src/components/ContextNote.tsx`, `hooks/useContextUse.ts`, `lib/context.ts` | the composer's note (nearly full, trimmed; a New chat button), the ring's ratio from the last answer's estimate, `NEAR_FULL_RATIO` |
+| `frontend/src/components/SummaryDivider.tsx` | the divider after the message the summary ends at, opening to the summary |
+| `frontend/src/components/ContextNote.tsx`, `hooks/useContextUse.ts`, `lib/context.ts` | the composer's note, one line for the state that matters most (no room with reasoning, offering to turn it off; trimmed and still nearly full; nearly full, "will soon be summarised" with summaries on; trimmed for this answer alone; thinned), with a New chat button only where a trim lasts, or when nearly full with summaries off; the ring's ratio from the last answer's estimate, `NEAR_FULL_RATIO` |
 | `frontend/src/i18n/` | en and de with key parity; German uses "Sie" |
 | `frontend/nginx/` | sub-path, the stream, body caps, security headers |
 
@@ -230,20 +237,36 @@ the sweep. Never add workers or replicas.
    (`TURN_THREADS`), not the shared pool, and `sse.aiter_sync_gen` bridges it to
    the event loop.
 4. Each round: `context.fit` builds the messages within the prompt budget,
-   replaying earlier turns newest first. `agent/stream.py` streams the round
-   through `ModelClient` and strips the reasoning. Each tool call is disclosed
-   (`disclose` / `chat.tool`) before it goes to `WorkbenchClient.call_tool`
-   over MCP, which never raises. Each round is then recorded (`ai_call` /
+   replaying earlier turns newest first in two passes: each in its base form
+   (question and answer, no tool rounds) while it fits, then each raised to the
+   richest form that still fits. The chat's summary, if any, goes into the
+   system message in a labelled block, cut to a quarter of the budget and to the
+   room the system prompt, the tools and the current turn leave: the binding
+   `SUMMARY_BLOCK` (its first section, the user's requests, followed as their
+   messages are) only for the two-section shape `SUMMARISE` asks for
+   (`summary.summary_sections`: two `## ` headings, nothing before the first),
+   else `SUMMARY_RECORD_BLOCK`, a record alone. The turns it covers are not read
+   (`ChatStore.past_turns`). Before the first round `AgentLoop._compact` fits
+   the question alone dry. When earlier turns would be left out and
+   `GHOSTWRITER_SUMMARY` is on, it folds the oldest into the summary in at most
+   `MAX_SUMMARY_PASSES` passes: each is the call (`summary.py`; no tools, no
+   thinking, no tool arguments, results or pictures), then its audit record
+   (`ai_call` / `chat.summary`), then the stored row, so a failed, empty or
+   stopped pass stores nothing and the message goes on trimmed. A question that
+   leaves no room folds nothing. Continue reads the summary and never compacts;
+   Regenerate keeps it. `agent/stream.py` streams the round through
+   `ModelClient` and strips the reasoning. Each tool call is disclosed
+   (`disclose` / `chat.tool`) before it goes to `WorkbenchClient.call_tool` over
+   MCP, which never raises. Each round is then recorded (`ai_call` /
    `chat.answer`, with how many images it sent). With workbench off,
    `app.state.workbench` is `None` and no tool is offered; with it on and no
    listing, no tool either, the prompt is `UNREACHABLE` and the notice
    `tools_unavailable`. Every prompt that offers tools says to work on the
-   attached files with them in this answer (`prompt.FILES`), and a question
-   that attached a file the model reads only through a tool
-   (`notices.to_open`) has its first round ask vllm for `tool_choice`
-   `required`; a router that refuses it before any text is asked once more
-   with `auto`. While the turn sees,
-   the question carries its attached pictures and a follow-up those of earlier
+   attached files with them in this answer (`prompt.FILES`), and a question that
+   attached a file the model reads only through a tool (`notices.to_open`) has
+   its first round ask vllm for `tool_choice` `required`; a router that refuses
+   it before any text is asked once more with `auto`. While the turn sees, the
+   question carries its attached pictures and a follow-up those of earlier
    questions that fit, as image parts: refs, never bytes. `fit` counts a ref by
    `estimate_image_tokens` and puts a note in its place where it gives way: the
    question's pictures, then the newest tool images, before the latest round's
@@ -251,70 +274,82 @@ the sweep. Never add workers or replicas.
    before the message could name it (the media step of `processing.py`: Nextext,
    then workbench); its line reads `video 02:14, 8 frames; transcript`, and the
    model reads the transcript with `read_document` and looks at the frames with
-   `view_file`, the only way to its frames, so with vision only. A tool's
-   images follow its tool messages in one user message. The renditions
-   are fetched into the message's `ImageBank` (memory, for one message), and
-   only `materialise`, just before the model call, swaps each ref for its label
-   and a data URL, in a new list. A round the router refuses with images before
-   any text goes once more without them, and the turn goes on as without sight.
-   The message's first round fills a `FitReport` (the earlier turns there were
-   and those replayed; filled again for the try without images): a request the
-   router took that left earlier turns out tells `context_trimmed`, once, before
-   any text. A refusal for the model's context (`_refuses_context`: a 400 or 413
-   naming the context) goes the same way once without images, and ends the turn
-   with the `context` error when none were sent or it is refused again; the log
-   then names `GHOSTWRITER_CONTEXT_TOKENS`, which may be above the model's real
-   context. A tool result goes to the model cut at `TOOL_RESULT_CHARS` (16,896:
-   workbench's 16 KB default plus 512 for the fields its size check leaves out,
-   so that a default answer is never cut), and a `read_document` answer is cut
-   by whole parts, keeping `next_part`.
-5. The frames are `start` (always first), then `token`, `step`, `result`,
-   `notice` and `error`, then `final` (always last), with a keep-alive comment
-   every 15 s. A `notice` is a code with every detail it has, a file's name
-   included (`file_id`, `name`, `read`, `total`, `unit`; stored without the
-   name, which is read from the attachment when the answer is served):
-   `tools_unavailable` and `context_trimmed` before any text;
-   `images_dropped` where it happens;
-   `answer_cut` after the text, when the last round, one without calls, ended
-   at its token cap; then, once the rounds have ended (a stop or a model error
-   too), the answer's `result` cards: a file a call wrote is no card and cannot
-   be downloaded while the answer is at work, and then its results are given,
-   as many as there are, never the versions before them
-   (`tools.final_outputs`: a file is left out when a later call wrote one of
-   its name, or, unless the answer names it after its last file was written,
-   when a later writing call names it in its arguments or it is a document
-   and a later call wrote one of its type under a like name; pictures from
-   several calls all stay; `prompt.RESULTS` asks the model to name its
-   results); then
-   `document_partial` for each attachment of the chat that
-   `read_document` read only in part, and `document_unread` for each
-   attachment of the question no call opened, none of either after a
+   `view_file`, the only way to its frames, so with vision only. A tool's images
+   follow its tool messages in one user message. The renditions are fetched into
+   the message's `ImageBank` (memory, for one message), and only `materialise`,
+   just before the model call, swaps each ref for its label and a data URL, in a
+   new list. A round the router refuses with images before any text goes once
+   more without them, and the turn goes on as without sight. Every round, a
+   Continue's too, fills a `FitReport` (the earlier turns there were, those
+   replayed, those thinned, and whether the summary was cut; filled again for
+   the try without images): a request the router took that sent earlier turns
+   without their tool rounds tells `context_thinned`, and one that left earlier
+   turns out or cut the summary then tells `context_trimmed`, each once per
+   answer, before that round's text. A reasoning message whose question leaves
+   no room (`_Request.room`), where a round without thinking would have some,
+   tells `reasoning_no_room` after its trim. A refusal for the model's
+   context (`_refuses_context`: a 400 or 413 naming the context) goes the same
+   way once without images, and ends the turn with the `context` error when none
+   were sent or it is refused again; the log then names
+   `GHOSTWRITER_CONTEXT_TOKENS`, which may be above the model's real context. A
+   tool result goes to the model cut at `TOOL_RESULT_CHARS` (16,896: workbench's
+   16 KB default plus 512 for the fields its size check leaves out, so that a
+   default answer is never cut), and a `read_document` answer is cut by whole
+   parts, keeping `next_part`.
+5. The frames are `start` (always first), then `status` (`summarising`, then
+   `answering`, only around a compaction; the SPA ignores an unknown state),
+   then `token`, `step`, `result`, `notice` and `error`, then `final` (always
+   last), with a keep-alive comment every 15 s. A `notice` is a code with every
+   detail it has, a file's name included (`file_id`, `name`, `read`, `total`,
+   `unit`; stored without the name, which is read from the attachment when the
+   answer is served): `tools_unavailable` before any text; `context_thinned`,
+   `context_trimmed` and `reasoning_no_room` before the text of the first round
+   they hold for; `images_dropped` where it happens; `answer_cut` after the
+   text, when the last round, one without calls, ended at its token cap; then,
+   once the rounds have
+   ended (a stop or a model error too), the answer's `result` cards: a file a
+   call wrote is no card and cannot be downloaded while the answer is at work,
+   and then its results are given, as many as there are, never the versions
+   before them (`tools.final_outputs`: a file is left out when a later call
+   wrote one of its name, or, unless the answer names it after its last file was
+   written, when a later writing call names it in its arguments or it is a
+   document and a later call wrote one of its type under a like name; pictures
+   from several calls all stay; `prompt.RESULTS` asks the model to name its
+   results); then `document_partial` for each attachment of the chat that
+   `read_document` read only in part, and `document_unread` for each attachment
+   of the question no call opened, none of either after a
    `run_python` or `search_files` call (they read files without naming them),
-   and none after `tools_unavailable`; an `error` is last, `not_stored` when
-   the answer's row could not be written (`TurnOutcome.stored`), `model` too when
+   and none after `tools_unavailable`; an `error` is last, `not_stored` when the
+   answer's row could not be written (`TurnOutcome.stored`), `model` too when
    the last round asked for calls it was not offered or said nothing
    (`loop._ended_empty`). A call goes while `TOOL_CUTOFF_S` of the wall
    (`GHOSTWRITER_MESSAGE_WALL`, 300 s) is left, its timeout cut to what is left;
-   `GHOSTWRITER_MAX_TOOL_ROUNDS` (8) rounds may offer tools. Each round, each call
-   not sent and each round offered no tools is logged with its reason. `final` carries `context_estimate`, the estimated tokens
-   of the next prompt, as stored with the answer (`null` for a turn stopped
-   before it began). A stop or a disconnect sets the turn's event: the call in
-   flight finishes and is stored, and no further round starts. The turn keeps
-   its thread until then (`sse.aiter_sync_gen` never cancels its awaiter), and
-   the chat read's `answering` holds until the answer is stored: a stream cut
-   off after `start` keeps its draft and reads the chat until then
-   (`ChatStreams.settle`, at most `SETTLE_MS`).
+   `GHOSTWRITER_MAX_TOOL_ROUNDS` (8) rounds may offer tools. The wall starts
+   once a compaction's passes have ended, so a summary takes none of the tools'
+   time; a message stopped during the summary runs no round and ends as a stop,
+   never the `model` error. Each round, each call not sent and each round
+   offered no tools is logged with its reason, a round also with its prompt's
+   tokens as the router counted them and as `fit` estimated them. `final` carries
+   `context_estimate`, the estimated tokens of the next prompt, as stored with
+   the answer (`null` for a turn stopped before it began). A stop or a
+   disconnect sets the turn's event: the call in flight finishes and is stored,
+   and no further round starts. The turn keeps its thread until then
+   (`sse.aiter_sync_gen` never cancels its awaiter), and the chat read's
+   `answering` holds until the answer is stored: a stream cut off after `start`
+   keeps its draft and reads the chat until then (`ChatStreams.settle`, at most
+   `SETTLE_MS`).
 6. Every `ChatStore` method is one short transaction that returns schema
    objects. File marks set how long content derived from a file may live
    (`store.py` docstring); the daily sweep (`retention.py`) deletes by the same
    deadlines. The answer is stored with its notices (`messages.notices`; the
    details of a file's notice, its id and counts, follow the content deadline
-   through `notices_expire_at`, then only the code stays) and the estimate of the
-   next prompt (`messages.context_estimate`): the system prompt, the tool schemas
-   and every turn as `fit` would replay it, this answer among them, counted by
-   the same code and with `CHARS_PER_TOKEN`, so a chat past its budget shows as
-   past it. `/api/config` serves the budgets it is read against, `prompt_tokens`
-   and `reasoning_prompt_tokens` (`limits.prompt_tokens` of
+   through `notices_expire_at`, then only the code stays) and the estimate of
+   the next prompt (`messages.context_estimate`): the system prompt, the tool
+   schemas, the chat's summary and the turns after it in their base form, this
+   answer among them, counted by the same code and with `CHARS_PER_TOKEN`, so
+   the ring reads how far the chat is from its next summary. `/api/config`
+   serves the budgets it is read against, `prompt_tokens` and
+   `reasoning_prompt_tokens` (`limits.prompt_tokens` of
    `GHOSTWRITER_CONTEXT_TOKENS`); the SPA divides the estimate by the one the
    reasoning switch selects, for the ring, and decides "nearly full"
    (`NEAR_FULL_RATIO`, 0.8, a frontend constant) on the same unrounded number.
@@ -334,8 +369,8 @@ on in that message; any other provider gets the answer so far and then the user
 instruction `CONTINUE`, a less seamless join. The new text is appended to the
 same answer, with the same frames (`start` and `final` name the answer and no
 question); its other notices stay, and `answer_cut` is computed again: gone once
-the round ended cleanly below the cap, told again after a cut, an error or a
-stop. The estimate is made again. Regenerate replaces the whole answer after it,
+the round wrote text and ended cleanly below the cap, told again after a round
+without text, a cut, an error or a stop. The estimate is made again. Regenerate replaces the whole answer after it,
 as before.
 
 ## Commands
@@ -372,6 +407,9 @@ strict; lines are 120 characters.
   model=ModelClient(settings, client=FakeOpenAI().as_client()))`. Script the
   model's rounds with `text_chunk`, `call_chunk`, `reasoning_chunk` and
   `usage_chunk` (`tests/fakes.py`).
+- `make_settings` keeps `summary=False`, so that no test calls the summariser
+  unless it asks to: a summary test opts in (`summary=True`, as
+  `_summaries_on` in `tests/test_agent_loop.py` does).
 - The `audit_stream` fixture checks the hash chain at teardown, so a test that
   breaks the chain fails even after its asserts pass. `loguru_caplog` captures
   loguru warnings in `caplog`.
@@ -408,13 +446,24 @@ strict; lines are 120 characters.
 - `CHARS_PER_TOKEN` and `limits.prompt_tokens`: they size the prompt budget,
   the `too_long` of a measured document (`store.py`), the next-prompt estimate
   and the budgets `/api/config` serves, which the ring and "nearly full" divide
-  by (`NEAR_FULL_RATIO` and `lib/context.ts`).
-- The schema (now version 3: attachments carry `kind`, `status`, `render`,
+  by (`NEAR_FULL_RATIO` and `lib/context.ts`); the summary's own caps are in
+  `agent/limits.py` (`SUMMARY_*`, `MAX_SUMMARY_PASSES`).
+- The schema (now version 4: the table `summaries` holds a chat's summary and
+  the message it ends at; version 3: attachments carry `kind`, `status`, `render`,
   `failure`, `measure`, `measure_state`; answers `notices`,
   `context_estimate`, `notices_expire_at`): raise `SCHEMA_VERSION` in `db.py` and add
   `MIGRATIONS[<previous version>]`, one step per version. A file from a newer
   version is refused. `retention.py`'s dry run reads the file directly, so it
   needs the same care for a column it selects.
+- `SUMMARISE`'s labels (`User:`, `Attached:`, `Assistant:`, `Tools used:`,
+  `Files made:`) and the record `summary.turn_record` writes.
+- The summary's section shape: what `SUMMARISE` asks for (two `## `
+  headings, the requests first, nothing before them), what
+  `summary.summary_sections` reads, and what `SUMMARY_BLOCK` and
+  `SUMMARY_RECORD_BLOCK` tell the model of it.
+- The status states: `StatusEvent` in `agent/loop.py` (and its `status` frame
+  in `api/messages.py`), `StatusFrame` in `frontend/src/api/types.ts`, and
+  `applyFrame` in `frontend/src/hooks/chatStreams.tsx`.
 - A new audit action goes into `ENDPOINT_ACTIONS` in `audit.py` first, or
   `audited()` raises. `docs/audit.md` lists what each route records.
 - UI strings go into both `frontend/src/i18n/en.ts` and `de.ts`;

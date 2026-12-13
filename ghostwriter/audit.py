@@ -290,6 +290,7 @@ def _operating_mode(settings: Settings) -> dict[str, object]:
         "notice_days": settings.notice_days,
         "speech_input": settings.speech_input,
         "vision": settings.vision,
+        "summary": settings.summary,
         "workbench": settings.workbench_enabled,
         "media": settings.nextext_enabled,
     }

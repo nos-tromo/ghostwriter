@@ -232,6 +232,7 @@ def test_the_chain_opens_with_the_operating_mode(client: TestClient, audit_strea
         "notice_days": 30,
         "speech_input": True,
         "vision": False,
+        "summary": False,
         "workbench": True,
         "media": False,
     }

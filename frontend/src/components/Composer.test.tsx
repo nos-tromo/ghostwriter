@@ -1485,10 +1485,17 @@ describe('Taking an attachment back', () => {
 })
 
 describe('the context ring and note', () => {
-  const NEARLY = 'This chat is nearly as long as the model can read at once. For a new topic, start a new chat.'
-  const TRIMMED = 'Earlier parts of this chat are no longer sent to the model.'
+  const NEARLY = 'Context window nearly full – earlier messages will soon drop out.'
+  const TRIMMED = 'Earlier messages no longer fit in the context window.'
+  const TRIMMED_ONCE = 'For this answer, earlier messages did not fit in the context window.'
   const CHAT_URL = 'GET /ghostwriter/api/chats/c1'
   const REASONING_OFF = 'Reasoning: Off — faster, plain answer'
+  const SUMMARY_OFF: AppConfig = { ...CONFIG, summary: false }
+  const NEARLY_SUMMARY = 'Context window nearly full – earlier messages will soon be summarised.'
+  const THINNED = 'Earlier messages are in the context window without their tool results.'
+  const NO_ROOM = 'With reasoning, the context window is too small – the model misses earlier messages.'
+  /** Every line the note can say starts or ends with the context window: how many of them are shown. */
+  const lines = () => within(composer()).queryAllByText(/context window/i)
 
   /** The assistant's answer with the estimate it stored, `null` for one without. */
   const answer = (id: string, estimate: number | null, fields: Partial<MessageOut> = {}): MessageOut =>
@@ -1519,11 +1526,11 @@ describe('the context ring and note', () => {
   it('shows how full the chat is, by the switch', async () => {
     openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 20_400)]) })
     const user = userEvent.setup()
-    const ring = await screen.findByRole('meter', { name: 'about 60 % of the context used' })
+    const ring = await screen.findByRole('meter', { name: 'Context window: about 60 % used' })
     expect(ring).toHaveAttribute('aria-valuenow', '60')
     // The reasoning switch has the smaller budget: the same estimate fills more of it.
     await user.click(screen.getByRole('button', { name: REASONING_OFF }))
-    expect(screen.getByRole('meter', { name: 'about 78 % of the context used' })).toHaveAttribute('aria-valuenow', '78')
+    expect(screen.getByRole('meter', { name: 'Context window: about 78 % used' })).toHaveAttribute('aria-valuenow', '78')
     expect(screen.queryByText(NEARLY)).not.toBeInTheDocument()
   })
 
@@ -1534,21 +1541,21 @@ describe('the context ring and note', () => {
         <ChatPane chatId="c1" config={CONFIG} onNewChat={() => {}} />
       </LanguageContext>,
     )
-    expect(await screen.findByRole('meter', { name: 'ca. 60 % des Kontexts belegt' })).toBeInTheDocument()
+    expect(await screen.findByRole('meter', { name: 'Kontextfenster: ca. 60 % belegt' })).toBeInTheDocument()
   })
 
   it('reads the latest answer only', async () => {
     openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 30_000), question('q2'), answer('a2', 3_400)]) })
-    expect(await screen.findByRole('meter', { name: 'about 10 % of the context used' })).toBeInTheDocument()
+    expect(await screen.findByRole('meter', { name: 'Context window: about 10 % used' })).toBeInTheDocument()
     expect(screen.queryByText(NEARLY)).not.toBeInTheDocument()
   })
 
-  it('shows the nearly-full note from 80 % with New chat', async () => {
+  it('shows the nearly-full note from 80 % with New chat, with summaries off', async () => {
     const onNewChat = vi.fn()
-    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 27_200)]) }, CONFIG, onNewChat)
+    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 27_200)]) }, SUMMARY_OFF, onNewChat)
     const user = userEvent.setup()
     const note = await screen.findByText(NEARLY)
-    expect(screen.getByRole('meter', { name: 'about 80 % of the context used' })).toHaveAttribute('data-level', 'warn')
+    expect(screen.getByRole('meter', { name: 'Context window: about 80 % used' })).toHaveAttribute('data-level', 'warn')
     expect(screen.queryByText(TRIMMED)).not.toBeInTheDocument()
     // Not announced: it is read in its place, like the line under an answer that is stored.
     expect(note.closest('[role="status"], [role="alert"], [aria-live]')).toBeNull()
@@ -1557,10 +1564,45 @@ describe('the context ring and note', () => {
     expect(onNewChat).toHaveBeenCalledTimes(1)
   })
 
+  it('with summaries on, nearly full says it will summarise and offers no New chat', async () => {
+    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 27_200)]) })
+    expect(await screen.findByText(NEARLY_SUMMARY)).toBeInTheDocument()
+    expect(screen.queryByText(NEARLY)).not.toBeInTheDocument()
+    expect(within(composer()).queryByRole('button', { name: 'New chat' })).not.toBeInTheDocument()
+  })
+
+  it('with summaries off, nearly full keeps New chat', async () => {
+    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 27_200)]) }, SUMMARY_OFF)
+    expect(await screen.findByText(NEARLY)).toBeInTheDocument()
+    expect(within(composer()).getByRole('button', { name: 'New chat' })).toBeInTheDocument()
+  })
+
+  it('shows the thinned note without New chat', async () => {
+    openChat({
+      [CHAT_URL]: detail([question('q1'), answer('a1', 1_000, { notices: [{ code: 'context_thinned' }] })]),
+    })
+    expect(await screen.findByText(THINNED)).toBeInTheDocument()
+    expect(within(composer()).queryByRole('button', { name: 'New chat' })).not.toBeInTheDocument()
+  })
+
+  it('keeps New chat for a trimmed chat with summaries on', async () => {
+    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 34_000, { notices: trimmed })]) })
+    expect(await screen.findByText(TRIMMED)).toBeInTheDocument()
+    expect(within(composer()).getByRole('button', { name: 'New chat' })).toBeInTheDocument()
+  })
+
+  it('says a trim is past when the next message has room again, with no New chat', async () => {
+    // A later round's tool results took the room: they are not sent again, and the ring says so too.
+    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 20_400, { notices: trimmed })]) }, SUMMARY_OFF)
+    expect(await screen.findByText(TRIMMED_ONCE)).toBeInTheDocument()
+    expect(lines()).toHaveLength(1)
+    expect(within(composer()).queryByRole('button', { name: 'New chat' })).not.toBeInTheDocument()
+  })
+
   it('decides the note on the unrounded ratio, as the ring does', async () => {
     // 27_166 of 34_000 is 0.799: the ring reads 80 and is below the warning level.
-    const { client } = openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 27_166)]) })
-    const ring = await screen.findByRole('meter', { name: 'about 80 % of the context used' })
+    const { client } = openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 27_166)]) }, SUMMARY_OFF)
+    const ring = await screen.findByRole('meter', { name: 'Context window: about 80 % used' })
     expect(ring).toHaveAttribute('aria-valuenow', '80')
     expect(ring).toHaveAttribute('data-level', 'normal')
     expect(screen.queryByText(NEARLY)).not.toBeInTheDocument()
@@ -1573,33 +1615,33 @@ describe('the context ring and note', () => {
   })
 
   it('has the note follow the reasoning switch, and stops at a full ring', async () => {
-    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 22_000)]) })
+    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 22_000)]) }, SUMMARY_OFF)
     const user = userEvent.setup()
-    await screen.findByRole('meter', { name: 'about 65 % of the context used' })
+    await screen.findByRole('meter', { name: 'Context window: about 65 % used' })
     expect(screen.queryByText(NEARLY)).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: REASONING_OFF }))
-    expect(screen.getByRole('meter', { name: 'about 85 % of the context used' })).toBeInTheDocument()
+    expect(screen.getByRole('meter', { name: 'Context window: about 85 % used' })).toBeInTheDocument()
     expect(screen.getByText(NEARLY)).toBeInTheDocument()
   })
 
   it('caps an estimate over the budget at a full ring', async () => {
-    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 40_000)]) })
-    expect(await screen.findByRole('meter', { name: 'about 100 % of the context used' })).toBeInTheDocument()
+    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 40_000)]) }, SUMMARY_OFF)
+    expect(await screen.findByRole('meter', { name: 'Context window: about 100 % used' })).toBeInTheDocument()
     expect(screen.getByText(NEARLY)).toBeInTheDocument()
   })
 
   it('shows the trimmed note for the latest answer only', async () => {
     const { client } = openChat({
       [CHAT_URL]: detail([question('q1'), answer('a1', 1_000, { notices: trimmed }), question('q2'), answer('a2', 1_000)]),
-    })
+    }, SUMMARY_OFF)
     await screen.findByRole('meter')
     expect(screen.queryByText(TRIMMED)).not.toBeInTheDocument()
 
     act(() => {
       client.setQueryData(
         ['chat', 'c1'],
-        detail([question('q1'), answer('a1', 1_000), question('q2'), answer('a2', 1_000, { notices: trimmed })]),
+        detail([question('q1'), answer('a1', 1_000), question('q2'), answer('a2', 34_000, { notices: trimmed })]),
       )
     })
     expect(await screen.findByText(TRIMMED)).toBeInTheDocument()
@@ -1608,9 +1650,74 @@ describe('the context ring and note', () => {
     act(() => {
       client.setQueryData(['chat', 'c1'], detail([question('q1'), answer('a1', 27_200, { notices: trimmed })]))
     })
-    expect(await screen.findByText(NEARLY)).toBeInTheDocument()
+    // After a trim the ring is full too: the trim is what is said, and nothing of what would come next.
+    await waitFor(() => expect(screen.getByRole('meter')).toHaveAttribute('data-level', 'warn'))
     expect(screen.getByText(TRIMMED)).toBeInTheDocument()
+    expect(lines()).toHaveLength(1)
     expect(within(composer()).getAllByRole('button', { name: 'New chat' })).toHaveLength(1)
+  })
+
+  it.each([
+    {
+      summaries: 'on',
+      config: CONFIG,
+      text: 'Context window nearly full – earlier messages are in it without their tool results and will soon be summarised.',
+      buttons: 0,
+    },
+    {
+      summaries: 'off',
+      config: SUMMARY_OFF,
+      text: 'Context window nearly full – earlier messages are in it without their tool results and will soon drop out.',
+      buttons: 1,
+    },
+  ])('says nearly full and thinned in one line, with summaries $summaries', async ({ config, text, buttons }) => {
+    openChat(
+      { [CHAT_URL]: detail([question('q1'), answer('a1', 27_200, { notices: [{ code: 'context_thinned' }] })]) },
+      config,
+    )
+    expect(await screen.findByText(text)).toBeInTheDocument()
+    expect(lines()).toHaveLength(1)
+    expect(within(composer()).queryAllByRole('button', { name: 'New chat' })).toHaveLength(buttons)
+  })
+
+  it('lays a chat with no room on reasoning, and offers to turn it off instead of a new chat', async () => {
+    const onNewChat = vi.fn()
+    const notices: MessageOut['notices'] = [{ code: 'context_trimmed' }, { code: 'reasoning_no_room' }]
+    openChat({ [CHAT_URL]: detail([question('q1'), answer('a1', 22_000, { notices })]) }, CONFIG, onNewChat)
+    const user = userEvent.setup()
+    // With reasoning off the cause is gone, and the chat has room again: nothing to say.
+    await screen.findByRole('meter')
+    expect(lines()).toHaveLength(0)
+
+    await user.click(screen.getByRole('button', { name: REASONING_OFF }))
+    expect(screen.getByText(NO_ROOM)).toBeInTheDocument()
+    expect(lines()).toHaveLength(1)
+    expect(within(composer()).queryByRole('button', { name: 'New chat' })).not.toBeInTheDocument()
+
+    await user.click(within(composer()).getByRole('button', { name: 'Turn reasoning off' }))
+    expect(screen.getByRole('button', { name: REASONING_OFF })).toHaveAttribute('aria-pressed', 'false')
+    expect(lines()).toHaveLength(0)
+    // The button went with its line: the textarea has the focus.
+    expect(textbox()).toHaveFocus()
+    expect(onNewChat).not.toHaveBeenCalled()
+  })
+
+  it('shows a trim told after text, as a later round tells it', async () => {
+    const sse = sseStream()
+    openChat({
+      [CHAT_URL]: detail([question('q1'), answer('a1', 3_400)]),
+      [`POST ${MESSAGES}`]: () => sse.response(),
+    })
+    const user = userEvent.setup()
+    await screen.findByRole('meter')
+    await user.type(textbox(), 'Und Spalte C?{Enter}')
+    await screen.findByRole('button', { name: 'Stop' })
+    act(() => sse.push('start', { message_id: 'a2', user_message_id: 'q2' }))
+    act(() => sse.push('token', { text: 'Ich lese.' }))
+    await screen.findByText('Ich lese.')
+    expect(screen.queryByText(TRIMMED_ONCE)).not.toBeInTheDocument()
+    act(() => sse.push('notice', { code: 'context_trimmed' }))
+    expect(await screen.findByText(TRIMMED_ONCE)).toBeInTheDocument()
   })
 
   it('shows the trimmed note while the answer is written, and keeps the ring at its last reading', async () => {
@@ -1620,17 +1727,17 @@ describe('the context ring and note', () => {
       [`POST ${MESSAGES}`]: () => sse.response(),
     })
     const user = userEvent.setup()
-    await screen.findByRole('meter', { name: 'about 10 % of the context used' })
+    await screen.findByRole('meter', { name: 'Context window: about 10 % used' })
 
     await user.type(textbox(), 'Und Spalte C?{Enter}')
     await screen.findByRole('button', { name: 'Stop' })
-    expect(screen.queryByText(TRIMMED)).not.toBeInTheDocument()
+    expect(screen.queryByText(TRIMMED_ONCE)).not.toBeInTheDocument()
     act(() => sse.push('start', { message_id: 'a2', user_message_id: 'q2' }))
     // A read of the chat meanwhile lists the turn's own rows, whose answer has no estimate yet.
     await reread(client, detail([question('q1'), answer('a1', 3_400), question('q2'), answer('a2', null)]))
     act(() => sse.push('notice', { code: 'context_trimmed' }))
-    expect(await screen.findByText(TRIMMED)).toBeInTheDocument()
-    expect(screen.getByRole('meter', { name: 'about 10 % of the context used' })).toBeInTheDocument()
+    expect(await screen.findByText(TRIMMED_ONCE)).toBeInTheDocument()
+    expect(screen.getByRole('meter', { name: 'Context window: about 10 % used' })).toBeInTheDocument()
     act(() => sse.end())
     // The chat is read again before the stream is let go: the test ends only after that read.
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument())
@@ -1643,14 +1750,14 @@ describe('the context ring and note', () => {
       [`POST ${MESSAGES}`]: () => sse.response(),
     })
     const user = userEvent.setup()
-    await screen.findByRole('meter', { name: 'about 50 % of the context used' })
+    await screen.findByRole('meter', { name: 'Context window: about 50 % used' })
 
     await user.type(textbox(), 'Und Spalte C?{Enter}')
     await screen.findByRole('button', { name: 'Stop' })
     act(() => sse.push('start', { message_id: 'a2', user_message_id: 'q2' }))
     // The chat read meanwhile lists the new answer's row, with no estimate: the ring does not go with it.
     await reread(client, detail([question('q1'), answer('a1', 17_000), question('q2'), answer('a2', null)]))
-    expect(screen.getByRole('meter', { name: 'about 50 % of the context used' })).toBeInTheDocument()
+    expect(screen.getByRole('meter', { name: 'Context window: about 50 % used' })).toBeInTheDocument()
     act(() => sse.end())
     // The chat is read again before the stream is let go: the test ends only after that read.
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument())
@@ -1663,10 +1770,10 @@ describe('the context ring and note', () => {
     const { calls } = openChat({
       [CHAT_URL]: detail([question('q1'), cut]),
       [`POST ${CONTINUE}`]: () => sse.response(),
-    })
+    }, SUMMARY_OFF)
     const user = userEvent.setup()
     await screen.findByText(NEARLY)
-    expect(screen.getByRole('meter', { name: 'about 80 % of the context used' })).toBeInTheDocument()
+    expect(screen.getByRole('meter', { name: 'Context window: about 80 % used' })).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Continue' }))
     await waitFor(() => expect(callsTo(calls, 'POST', CONTINUE)).toHaveLength(1))
@@ -1674,7 +1781,7 @@ describe('the context ring and note', () => {
     act(() => sse.push('start', { message_id: 'a1', user_message_id: null }))
     act(() => sse.push('token', { text: ' weiter' }))
     expect(await screen.findByText(/weiter/)).toBeInTheDocument()
-    expect(screen.getByRole('meter', { name: 'about 80 % of the context used' })).toBeInTheDocument()
+    expect(screen.getByRole('meter', { name: 'Context window: about 80 % used' })).toBeInTheDocument()
     expect(screen.getByText(NEARLY)).toBeInTheDocument()
     act(() => sse.end())
     // The chat is read again before the stream is let go: the test ends only after that read.

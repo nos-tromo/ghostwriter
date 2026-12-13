@@ -507,7 +507,7 @@ describe('Conversation notices', () => {
     sse.push('final', { message_id: 'a1', user_message_id: 'q1', chat: CHAT, stopped: false, context_estimate: null })
     sse.end()
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('This chat is too long for the model. Start a new chat or shorten your message.')
+    expect(alert).toHaveTextContent('This request does not fit in the context window. Shorten your message or start a new chat.')
     // The router's own words are never shown.
     expect(alert).not.toHaveTextContent('synthetic router')
     first.unmount()
@@ -529,7 +529,7 @@ describe('Conversation notices', () => {
     again.push('final', { message_id: 'a1', user_message_id: 'q1', chat: CHAT, stopped: false, context_estimate: null })
     again.end()
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Dieser Chat ist zu lang für das Modell. Beginnen Sie einen neuen Chat oder kürzen Sie Ihre Nachricht.',
+      'Diese Anfrage passt nicht ins Kontextfenster. Kürzen Sie Ihre Nachricht oder beginnen Sie einen neuen Chat.',
     )
   })
 
@@ -975,5 +975,64 @@ describe('Conversation pictures', () => {
     const [fetched] = callsTo(calls, 'GET', preview('a1'))
     expect(fetched.headers[PURPOSE_HEADER]).toBe('reason=review')
     expect(face.closest('ul')).toHaveClass('flex', 'flex-wrap', 'gap-2')
+  })
+})
+
+describe('the summary divider', () => {
+  const SUMMARY = {
+    through: 'a1',
+    content: '## Wünsche\n\nEin ruhiger Hafen.',
+    turns: 1,
+    created_at: '2026-12-03T10:00:00Z',
+  }
+  const NEXT = message({ id: 'q2', role: 'user', content: 'Und danach?' })
+
+  function serveSummarised(summary: typeof SUMMARY | null) {
+    serve({
+      'GET /ghostwriter/api/chats/c1': {
+        ...detail([QUESTION, message({ id: 'a1', role: 'assistant', content: 'Zusammenfassung' }), NEXT]),
+        summary,
+      },
+    })
+  }
+
+  it('shows the divider after the last summarised message, closed', async () => {
+    serveSummarised(SUMMARY)
+    renderWithClient(<StreamedConversation chatId="c1" config={CONFIG} reasoning={false} />)
+    const button = await screen.findByRole('button', { name: /Earlier messages summarised/ })
+
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByText('Zusammenfassung').compareDocumentPosition(button)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(screen.getByText('Und danach?').compareDocumentPosition(button)).toBe(Node.DOCUMENT_POSITION_PRECEDING)
+    expect(screen.queryByRole('heading', { name: 'Wünsche' })).not.toBeInTheDocument()
+  })
+
+  it('opens to the explanation and the summary as Markdown', async () => {
+    serveSummarised(SUMMARY)
+    renderWithClient(<StreamedConversation chatId="c1" config={CONFIG} reasoning={false} />)
+    const button = await screen.findByRole('button', { name: /Earlier messages summarised/ })
+    await userEvent.click(button)
+
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('The model reads the messages above only as this summary.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Wünsche' })).toBeInTheDocument()
+  })
+
+  it('shows no divider without a summary', async () => {
+    serveSummarised(null)
+    renderWithClient(<StreamedConversation chatId="c1" config={CONFIG} reasoning={false} />)
+    await screen.findByText('Und danach?')
+    expect(screen.queryByRole('button', { name: /summarised/ })).not.toBeInTheDocument()
+  })
+
+  it('names the date in German', async () => {
+    serveSummarised(SUMMARY)
+    renderWithClient(
+      <LanguageContext value="de">
+        <StreamedConversation chatId="c1" config={CONFIG} reasoning={false} />
+      </LanguageContext>,
+    )
+    const button = await screen.findByRole('button', { name: /Ältere Nachrichten zusammengefasst/ })
+    expect(button).toHaveTextContent('03.12.2026')
   })
 })

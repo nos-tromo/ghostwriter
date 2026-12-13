@@ -14,6 +14,11 @@ export function formatSize(bytes: number, lang: Lang): string {
   return `${new Intl.NumberFormat(lang, { maximumFractionDigits: digits }).format(value)} ${UNITS[unit]}`
 }
 
+/** A date as people read it, in the UI's language: `Dec 3, 2026`, `03.12.2026`. */
+export function formatDate(iso: string, lang: Lang): string {
+  return new Intl.DateTimeFormat(lang, { dateStyle: 'medium' }).format(new Date(iso))
+}
+
 /** A name's extension as the backend reads it (`.pdf`), lower-cased; a dot-file has none. */
 export function extensionOf(name: string): string {
   const dot = name.lastIndexOf('.')

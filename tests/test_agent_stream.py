@@ -82,6 +82,7 @@ def _round(
     reasoning: bool = False,
     continuation: bool = False,
     require_tool: bool = False,
+    max_tokens: int | None = None,
 ) -> list[TextDelta | RoundDone]:
     rounds = stream_round(
         model,
@@ -92,6 +93,7 @@ def _round(
         reasoning=reasoning,
         continuation=continuation,
         require_tool=require_tool,
+        max_tokens=max_tokens,
     )
     return list(rounds)
 
@@ -283,6 +285,22 @@ def test_a_round_with_tools_asks_for_usage_and_bounds_the_answer(settings: Setti
             "extra_body": THINKING_OFF,
         }
     ]
+
+
+@pytest.mark.parametrize("reasoning", [False, True])
+def test_a_round_takes_its_own_token_cap(settings: Settings, reasoning: bool) -> None:
+    """A cap given to the round is its ``max_tokens``, whether it reasons or not: a summary pass asks for its own."""
+    model, fake = _model(settings, [text_chunk("Kurz.")])
+    _round(model, reasoning=reasoning, max_tokens=limits.SUMMARY_TOKENS)
+    assert fake.calls[0]["max_tokens"] == limits.SUMMARY_TOKENS == 2_000
+
+
+@pytest.mark.parametrize(("reasoning", "cap"), [(False, 4_000), (True, 12_000)])
+def test_a_round_without_a_cap_keeps_the_answer_caps(settings: Settings, reasoning: bool, cap: int) -> None:
+    """Without a cap of its own, a round answers in ``MAX_ANSWER_TOKENS``, or ``REASONING_ANSWER_TOKENS`` reasoning."""
+    model, fake = _model(settings, [text_chunk("Kurz.")])
+    _round(model, reasoning=reasoning)
+    assert fake.calls[0]["max_tokens"] == cap
 
 
 @pytest.mark.parametrize(("provider", "choice"), [("vllm", "required"), ("ollama", "auto")])

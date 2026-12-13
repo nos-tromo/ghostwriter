@@ -49,11 +49,16 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
 
     Returns:
         Settings: The defaults of :func:`~ghostwriter.config.load_settings`
-        with ``SECRET``, ``KEY``, ``vision=False``, Nextext off, a ``db_path`` under
+        with ``SECRET``, ``KEY``, ``vision=False``, ``summary=False``, Nextext off, a ``db_path`` under
         ``tmp_path`` and the overrides.
     """
     settings = load_settings({"GHOSTWRITER_EDGE_SECRET": SECRET, "WORKBENCH_API_KEY": KEY})
-    fields: dict[str, Any] = {"vision": False, "db_path": str(tmp_path / "ghostwriter.sqlite3"), **overrides}
+    fields: dict[str, Any] = {
+        "vision": False,
+        "summary": False,
+        "db_path": str(tmp_path / "ghostwriter.sqlite3"),
+        **overrides,
+    }
     return dataclasses.replace(settings, **fields)
 
 

@@ -63,6 +63,7 @@ class ConfigOut(BaseModel):
             or later.
         vision: Whether pictures are offered: ``GHOSTWRITER_VISION`` is on, the chat model can see and
             workbench lists ``view_file``.
+        summary: Whether a chat that outgrows the context has its oldest turns summarised: ``GHOSTWRITER_SUMMARY``.
         max_attachment_bytes: The largest attachment.
         max_recording_s: The longest recording; the recorder stops there.
         max_recording_bytes: The largest recording.
@@ -84,6 +85,7 @@ class ConfigOut(BaseModel):
     media: bool
     max_images: int
     vision: bool
+    summary: bool
     max_attachment_bytes: int
     max_recording_s: int
     max_recording_bytes: int
@@ -128,6 +130,7 @@ def config(request: Request) -> ConfigOut:
         media=clips,
         max_images=settings.max_images,
         vision=offered,
+        summary=settings.summary,
         max_attachment_bytes=MAX_ATTACHMENT_BYTES,
         max_recording_s=MAX_RECORDING_S,
         max_recording_bytes=MAX_RECORDING_BYTES,

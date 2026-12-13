@@ -30,8 +30,8 @@ function partialText(notice: NoticeOut, t: T): string {
   return t('notice.document_partial', { name, read, total, units })
 }
 
-/** The line a notice says, or null for one not said under an answer: the trimmed context is the context
- *  meter's, and a code this app does not know is not this app's to say. */
+/** The line a notice says, or null for one not said under an answer: what became of the chat's context
+ *  is the composer's note's, and a code this app does not know is not this app's to say. */
 function lineText(notice: NoticeOut, t: T): string | null {
   switch (notice.code) {
     case 'answer_cut':

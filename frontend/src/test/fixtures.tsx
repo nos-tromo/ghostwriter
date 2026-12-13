@@ -18,6 +18,7 @@ export const CONFIG: AppConfig = {
   image_types: [],
   media_types: [],
   media: false,
+  summary: true,
   max_images: 8,
   vision: false,
   max_attachment_bytes: 50 * 1024 * 1024,
@@ -76,7 +77,7 @@ export function result(fields: Partial<ResultOut> & Pick<ResultOut, 'id' | 'kind
 }
 
 export function detail(messages: MessageOut[], chat: ChatOut = CHAT): ChatDetail {
-  return { chat, messages, pending_attachments: [], answering: false }
+  return { chat, messages, pending_attachments: [], answering: false, summary: null }
 }
 
 export function json(body: unknown, status = 200): Response {

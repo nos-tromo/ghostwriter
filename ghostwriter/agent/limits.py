@@ -72,3 +72,15 @@ IMAGE_MIMES: Final = frozenset({"image/png", "image/jpeg", "image/gif", "image/w
 # Turns.
 #: Worker threads the process's turns run on, apart from the shared pool; a turn beyond them waits.
 TURN_THREADS: Final = 16
+
+# The chat's summary.
+#: A summary call's ``max_tokens``.
+SUMMARY_TOKENS: Final = 2_000
+#: Characters of a summary kept, as a prompt counts them (a line break two); a longer one is cut at a paragraph.
+SUMMARY_CHARS: Final = 6_000
+#: The share of a round's budget the summary may take in its system message; a longer one is cut at a paragraph.
+SUMMARY_BUDGET_SHARE: Final = 0.25
+#: The share of the room a compaction brings the summary and the turns after it, in their base form, down to.
+SUMMARY_TARGET: Final = 0.5
+#: Summary calls a message may make.
+MAX_SUMMARY_PASSES: Final = 3

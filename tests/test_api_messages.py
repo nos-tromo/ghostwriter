@@ -26,10 +26,13 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session
 from typing_extensions import override
 
+from ghostwriter import __version__
 from ghostwriter.agent.limits import TURN_THREADS
 from ghostwriter.agent.loop import AgentLoop, TokenEvent, Turn, TurnAudit, TurnEvent, TurnOutcome
 from ghostwriter.agent.notices import NoticeEvent
-from ghostwriter.api.messages import TurnStream, _frame
+from ghostwriter.agent.stream import RoundDone
+from ghostwriter.api.messages import OperationTurnAudit, TurnStream, _frame
+from ghostwriter.audit import Operation, RequestContext, open_emitter
 from ghostwriter.db import make_engine, utcnow
 from ghostwriter.inference import ModelClient
 from ghostwriter.main import create_app
@@ -38,7 +41,7 @@ from ghostwriter.schemas import AttachmentOut, ChatOut
 from ghostwriter.sse import sse_frame
 from ghostwriter.store import ChatStore
 from ghostwriter.turns import TurnRegistry
-from ghostwriter.utils.audit_event import sha256_text
+from ghostwriter.utils.audit_event import Actor, Target, sha256_text
 from ghostwriter.utils.audit_runtime import encode_purpose
 from ghostwriter.workbench import CallFor, chat_folder
 from tests.conftest import KEY, CapturedAuditStream, as_user, events, make_settings
@@ -926,6 +929,43 @@ def test_the_turn_is_recorded_with_its_children(
         assert content not in text
 
 
+def test_a_summary_pass_is_recorded_as_a_child_by_reference(audit_stream: CapturedAuditStream) -> None:
+    """A summary pass is ``ai_call`` / ``chat.summary`` under the message, aimed at the answer: hash and counts only.
+
+    A failed pass is recorded with outcome ``error`` and the model alias alone.
+    """
+    emitter = open_emitter(__version__, audit_stream)
+    emitter.start()
+    try:
+        op = Operation(emitter, RequestContext(Actor("user-a", "edge"), None, "req-0001"), "collect", "chat.message")
+        op.record(target=Target(kind="message", ids=("q-0001",)), criteria={"attachments": 0, "chars": 5})
+        audit = OperationTurnAudit(
+            op, answer_id="a-0001", text_model="chat-model", reasoning=True, cancel=threading.Event()
+        )
+        done = RoundDone("## Wünsche\nKurz.", [], "stop", "served-model", 9_000, 40, stopped=False)
+        audit.summarised(pass_no=1, turns=6, done=done, outcome="ok")
+        audit.summarised(pass_no=2, turns=4, done=None, outcome="error")
+    finally:
+        emitter.close()
+    [primary] = [e for e in events(audit_stream) if e["operation"] == "chat.message"]
+    first, failed = [e for e in events(audit_stream) if e["operation"] == "chat.summary"]
+    assert [(e["action"], e["outcome"]) for e in (first, failed)] == [("ai_call", "ok"), ("ai_call", "error")]
+    assert {first["parent_event_id"], failed["parent_event_id"]} == {primary["event_id"]}
+    assert first["target"] == failed["target"] == {"kind": "message", "ids": ["a-0001"]}
+    assert first["recipient"] == failed["recipient"] == "inference:chat"
+    assert first["criteria"] == {"pass": 1, "turns": 6, "finish_reason": "stop", "stopped": False}
+    assert failed["criteria"] == {"pass": 2, "turns": 4, "finish_reason": None, "stopped": False}
+    assert first["ai"] == {
+        "model_alias": "chat-model",
+        "model_id": "served-model",
+        "output_sha256": sha256_text("## Wünsche\nKurz."),
+        "input_tokens": 9_000,
+        "output_tokens": 40,
+    }
+    assert failed["ai"] == {"model_alias": "chat-model"}
+    assert "Wünsche" not in audit_stream.getvalue()
+
+
 def test_a_turn_whose_event_cannot_be_written_does_not_happen(
     client: TestClient, fake_openai: FakeOpenAI, audit_stream: CapturedAuditStream
 ) -> None:
@@ -1575,3 +1615,30 @@ def test_no_data_url_reaches_the_log_the_store_or_the_audit(
     stored = (db.read_bytes() + wal.read_bytes()).decode("latin-1")
     for where in ("\n".join(lines), audit_stream.getvalue(), stored):
         assert "data:image" not in where and encoded not in where
+
+
+def test_a_summarised_message_streams_its_status_and_records_its_summary(
+    tmp_path: Path, audit_stream: CapturedAuditStream, door: FakeDoor, fake_openai: FakeOpenAI
+) -> None:
+    """A chat that would lose turns streams ``summarising`` then ``answering``, and records the pass as a child."""
+    summary = "## Wuensche\nAntworten auf Deutsch.\n\n## Protokoll\nLager 7 hat 40 Paletten."
+    with TestClient(_app(tmp_path, audit_stream, door, fake_openai, summary=True)) as client:
+        cid = _new(client)
+        store = _state(client).store
+        for n in range(10):
+            store.add_user_message("user-a", cid, f"{n}: " + "Groesse " * 700, [])
+            answer = store.start_assistant_message(cid)
+            store.finish_assistant_message(answer, "Uebersicht " * 400)
+        fake_openai.script = [[text_chunk(summary), usage_chunk(30_000, 40, "served-model")], ANSWER]
+        response = _send(client, cid)
+        frames = _all_frames(response)
+        assert [f.event for f in frames if f.event != "token"] == ["start", "status", "status", "final"]
+        assert [f.data["state"] for f in frames if f.event == "status"] == ["summarising", "answering"]
+        assert [f.event for f in frames][:3] == ["start", "status", "status"]
+        stored = store.summary(cid)
+        assert stored is not None and stored.content == summary
+    [primary] = [e for e in events(audit_stream) if e["operation"] == "chat.message"]
+    children = [e for e in events(audit_stream) if e.get("parent_event_id") == primary["event_id"]]
+    assert ("ai_call", "chat.summary") in [(e["action"], e["operation"]) for e in children]
+    written = audit_stream.getvalue()
+    assert "Paletten" not in written and "Groesse" not in written and "Wuensche" not in written

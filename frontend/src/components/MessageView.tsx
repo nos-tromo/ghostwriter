@@ -54,10 +54,10 @@ function UserMessage({ chatId, message }: { chatId: string; message: Pick<Messag
   )
 }
 
-/** The pending answer before its first token: thinking, for a reasoning answer. */
-function Pending({ reasoning }: { reasoning: boolean }) {
+/** The pending answer before its first token: summarising earlier messages, or thinking for a reasoning answer. */
+function Pending({ reasoning, summarising }: { reasoning: boolean; summarising: boolean }) {
   const t = useT()
-  const label = reasoning ? t('chat.thinking') : t('chat.answer_pending')
+  const label = summarising ? t('chat.summarising') : reasoning ? t('chat.thinking') : t('chat.answer_pending')
   return (
     <div className="flex items-center gap-2 text-sm text-muted-foreground">
       <Spinner label={label} />
@@ -118,7 +118,7 @@ export function DraftView({ chatId, draft, fileDays }: { chatId: string; draft: 
     <>
       <div data-role="assistant" aria-busy="true" className="space-y-2">
         <Trail steps={draft.steps} fileDays={fileDays} live />
-        {draft.text ? <MarkdownProse text={draft.text} /> : !draft.error && <Pending reasoning={draft.reasoning} />}
+        {draft.text ? <MarkdownProse text={draft.text} /> : !draft.error && <Pending reasoning={draft.reasoning} summarising={draft.summarising} />}
         {draft.results.map((result) => (
           <ResultCard key={result.id} chatId={chatId} result={result} />
         ))}

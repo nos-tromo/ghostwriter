@@ -49,6 +49,7 @@ def test_config_reports_what_the_spa_needs(client: TestClient) -> None:
         "media": False,
         "max_images": 8,
         "vision": False,
+        "summary": False,
         "max_attachment_bytes": 52428800,
         "max_recording_s": 120,
         "max_recording_bytes": 10485760,

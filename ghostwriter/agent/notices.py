@@ -57,8 +57,10 @@ class NoticeEvent:
 
     Attributes:
         code: ``images_dropped``: the model refused a round's images, and the round went again without them;
-            ``context_trimmed``: the message's first round left earlier turns out; ``answer_cut``: the last
-            round ended at its token cap; ``document_partial``: a file was read only in part;
+            ``context_thinned``: a round sent earlier turns without their tool rounds;
+            ``context_trimmed``: a round left earlier turns out, or did not carry the chat's summary whole;
+            ``reasoning_no_room``: it did because the message reasons, and one without reasoning would have room;
+            ``answer_cut``: the last round ended at its token cap; ``document_partial``: a file was read only in part;
             ``document_unread``: a file attached to the question was not read.
         file_id: workbench's id of the file the notice is about.
         name: The file's name, for the live frame only; never stored.

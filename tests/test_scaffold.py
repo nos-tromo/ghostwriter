@@ -86,6 +86,7 @@ def test_compose_matches_the_contract() -> None:
     assert "NEXTEXT_API_KEY: ${NEXTEXT_API_KEY:-}" in backend
     assert "NEXTEXT_TIMEOUT: ${NEXTEXT_TIMEOUT:-900}" in backend
     assert "GHOSTWRITER_VISION: ${GHOSTWRITER_VISION:-on}" in backend
+    assert "GHOSTWRITER_SUMMARY: ${GHOSTWRITER_SUMMARY:-on}" in backend
     assert "GHOSTWRITER_MAX_IMAGES: ${GHOSTWRITER_MAX_IMAGES:-8}" in backend
     assert "GHOSTWRITER_IMAGE_CONTEXT_TOKENS: ${GHOSTWRITER_IMAGE_CONTEXT_TOKENS:-}" in backend
     assert "  workbench-net:\n    external: true\n    name: ${WORKBENCH_NET:-workbench-net}" in compose
@@ -221,6 +222,12 @@ def test_env_example_documents_vision() -> None:
     lines = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
     for line in ("# GHOSTWRITER_VISION=on", "# GHOSTWRITER_MAX_IMAGES=8", "# GHOSTWRITER_IMAGE_CONTEXT_TOKENS="):
         assert line in lines
+
+
+def test_env_example_documents_summary() -> None:
+    """The summary setting is in the ghostwriter section, commented out at its default."""
+    lines = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+    assert "# GHOSTWRITER_SUMMARY=on" in lines
 
 
 def test_env_example_documents_nextext() -> None:

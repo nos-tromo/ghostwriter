@@ -11,7 +11,7 @@ from ghostwriter import db
 from ghostwriter.db import SCHEMA_VERSION, UtcDateTime, init_db, make_engine, utcnow
 from ghostwriter.models import Base
 
-TABLES = {"chats", "messages", "tool_steps", "attachments", "results", "retention_periods", "file_marks"}
+TABLES = {"chats", "messages", "tool_steps", "attachments", "results", "retention_periods", "file_marks", "summaries"}
 
 
 def _pragma(engine: Engine, name: str) -> object:
@@ -178,7 +178,7 @@ def test_a_version_2_file_gets_notices_and_measures(tmp_path: Path) -> None:
     """A file 0.6 wrote reaches version 3 with every new column empty, and checks what comes after."""
     engine = _version_2_file(tmp_path / "a.sqlite3")
     init_db(engine)
-    assert _pragma(engine, "user_version") == SCHEMA_VERSION == 3
+    assert _pragma(engine, "user_version") == SCHEMA_VERSION
     with engine.connect() as conn:
         messages = conn.exec_driver_sql(
             "SELECT role, notices, context_estimate, notices_expire_at FROM messages ORDER BY position"
@@ -193,9 +193,54 @@ def test_a_version_2_file_gets_notices_and_measures(tmp_path: Path) -> None:
     assert _pragma(engine, "user_version") == SCHEMA_VERSION
 
 
+def test_a_version_3_file_gets_summaries(tmp_path: Path) -> None:
+    """A file 0.7 wrote reaches version 4 with a summaries table that goes with its chat."""
+    engine = make_engine(str(tmp_path / "a.sqlite3"))
+    init_db(engine)
+    with engine.begin() as conn:  # version 3 held every table but this one
+        conn.exec_driver_sql("DROP TABLE summaries")
+        conn.exec_driver_sql(_ADD_CHAT)
+        conn.exec_driver_sql(_ADD_MESSAGE.format(n=0, role="user"))
+        conn.exec_driver_sql(_ADD_MESSAGE.format(n=1, role="assistant"))
+        conn.exec_driver_sql("PRAGMA user_version = 3")
+    init_db(engine)
+    assert _pragma(engine, "user_version") == SCHEMA_VERSION == 4
+    assert "summaries" in inspect(engine).get_table_names()
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO summaries (chat_id, through_message_id, content, turns, created_at)"
+            " VALUES ('chat-1', 'msg-1', 'Ein Gespraech ueber Becken.', 1, '2026-11-16 00:00:00.000000')"
+        )
+    with engine.begin() as conn:
+        conn.exec_driver_sql("DELETE FROM chats WHERE id = 'chat-1'")
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql("SELECT COUNT(*) FROM summaries").scalar() == 0
+
+
 def _columns(engine: Engine, table: str) -> set[tuple[str, str, bool]]:
     """Read a table's columns: each one's name, type and whether it takes ``NULL``."""
     return {(c["name"], str(c["type"]), c["nullable"]) for c in inspect(engine).get_columns(table)}
+
+
+def _foreign_keys(engine: Engine, table: str) -> list[tuple[str, tuple[str, ...], tuple[str, ...], str | None]]:
+    """Read a table's foreign keys: target, columns, target columns and ``ON DELETE``, sorted."""
+    return sorted(
+        (
+            fk["referred_table"],
+            tuple(fk["constrained_columns"]),
+            tuple(fk["referred_columns"]),
+            fk["options"].get("ondelete"),
+        )
+        for fk in inspect(engine).get_foreign_keys(table)
+    )
+
+
+def _indexes(engine: Engine, table: str) -> set[tuple[str, tuple[str, ...], bool]]:
+    """Read a table's indexes: each one's name, columns and whether it is unique."""
+    return {
+        (index["name"] or "", tuple(str(c) for c in index["column_names"]), bool(index["unique"]))
+        for index in inspect(engine).get_indexes(table)
+    }
 
 
 def test_a_fresh_file_has_the_same_columns_and_checks_as_a_migrated_one(tmp_path: Path) -> None:
@@ -204,8 +249,18 @@ def test_a_fresh_file_has_the_same_columns_and_checks_as_a_migrated_one(tmp_path
     init_db(engine)
     migrated = _version_2_file(tmp_path / "b.sqlite3")
     init_db(migrated)
-    for table in ("messages", "attachments"):
+    for table in ("messages", "attachments", "summaries"):
         assert _columns(engine, table) == _columns(migrated, table)
+    # Only summaries: the hand-written version-2 tables use inline REFERENCES, whose ON DELETE reflection drops,
+    # and have none of the indexes the model adds to their foreign keys.
+    assert _foreign_keys(engine, "summaries") == _foreign_keys(migrated, "summaries")
+    assert _foreign_keys(engine, "summaries") == [
+        ("chats", ("chat_id",), ("id",), "CASCADE"),
+        ("messages", ("through_message_id",), ("id",), "CASCADE"),
+    ]
+    # A message's delete finds the summary anchored at it by index, as every other child row is found.
+    assert _indexes(engine, "summaries") == _indexes(migrated, "summaries")
+    assert _indexes(engine, "summaries") == {("ix_summaries_through_message_id", ("through_message_id",), False)}
     columns = {column["name"] for column in inspect(engine).get_columns("attachments")}
     assert {"kind", "status", "render", "failure", "measure", "measure_state"} <= columns
     columns = {column["name"] for column in inspect(engine).get_columns("messages")}
