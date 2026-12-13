@@ -1,13 +1,15 @@
 // Copied from docint's frontend/src/components/common/MarkdownProse.tsx, with
 // bundled code highlighting (rehype-highlight), a copy button per code block,
-// and the code block the trail uses.
-import type { ComponentProps } from 'react'
+// the code block the trail uses, and formulas set by KaTeX (lib/math.ts).
+import { type ComponentProps, memo, useMemo } from 'react'
 import Markdown, { type Components, type ExtraProps, type Options as MarkdownOptions } from 'react-markdown'
 import rehypeHighlight, { type Options as HighlightOptions } from 'rehype-highlight'
 import remarkGfm from 'remark-gfm'
 import { CopyButton, cn, useTheme } from '@infra/ui'
 import { useT } from '../i18n/LanguageContext'
 import { languages } from '../lib/highlight'
+import { liftMath } from '../lib/math'
+import { rehypeMath } from '../lib/rehypeMath'
 
 /** Where a link may go: the web and mail. Anything else (`javascript:` and
  *  `data:`, which react-markdown already empties, or a path into this app) is
@@ -90,15 +92,30 @@ const components: Components = {
  *  no guessing, and `txt` / `text` / `plain` stay plain. The output is
  *  classes, never inline styles or markup. */
 const highlight: HighlightOptions = { languages, detect: false, plainText: ['txt', 'text', 'plain'] }
-const rehypePlugins: MarkdownOptions['rehypePlugins'] = [[rehypeHighlight, highlight]]
+const rehypePlugins: NonNullable<MarkdownOptions['rehypePlugins']> = [[rehypeHighlight, highlight]]
 
 /**
  * Model-written Markdown (chat answers) rendered as prose.
  *
  * Raw HTML in the source is shown as text, never parsed — there is no
  * `rehype-raw` — so an answer cannot inject markup into the page.
+ *
+ * A formula (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`; `lib/math.ts` says what counts)
+ * is taken out before the Markdown parser runs and set by KaTeX after it, so
+ * the parser reads no new syntax. One still being written, or one KaTeX
+ * cannot read, is shown as written.
+ *
+ * It is rendered again only when its text changes: while an answer is being
+ * written, every token renders the conversation, and the answers above it
+ * are not parsed again for that.
  */
-export function MarkdownProse({ text, className }: { text: string; className?: string }) {
+export const MarkdownProse = memo(function MarkdownProse({ text, className }: { text: string; className?: string }) {
+  const lifted = useMemo(() => liftMath(text), [text])
+  const plugins = useMemo(
+    (): typeof rehypePlugins =>
+      lifted.formulas.length > 0 ? [[rehypeMath, { formulas: lifted.formulas }], ...rehypePlugins] : rehypePlugins,
+    [lifted],
+  )
   // The typography plugin's `prose-invert` hardcodes light-on-dark prose
   // colors; only apply it when the resolved theme is actually dark, or
   // markdown renders illegibly on the light-theme `bg-muted` panel.
@@ -111,12 +128,12 @@ export function MarkdownProse({ text, className }: { text: string; className?: s
         className,
       )}
     >
-      <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={rehypePlugins} components={components}>
-        {text}
+      <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={plugins} components={components}>
+        {lifted.text}
       </Markdown>
     </div>
   )
-}
+})
 
 /** A fence the code cannot close: longer than any run of backticks in it. */
 function fence(code: string, language: string): string {
