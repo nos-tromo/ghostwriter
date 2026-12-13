@@ -3,6 +3,7 @@ import { AppShell, PurposeBar, type PurposeBarLabels } from '@infra/ui'
 import { PURPOSE_SCOPE } from '../api/client'
 import { ChatList } from '../components/ChatList'
 import { RetentionNote } from '../components/RetentionNote'
+import { AppHelp } from '../help/AppHelp'
 import { useT } from '../i18n/LanguageContext'
 import { useConfig } from '../hooks/useConfig'
 import { useWhoami } from '../hooks/useWhoami'
@@ -73,6 +74,7 @@ export function Shell({
       headerActions={
         purposeRequired ? <PurposeBar scope={PURPOSE_SCOPE} required labels={purposeLabels} /> : undefined
       }
+      help={<AppHelp />}
       sidebar={<ChatList selected={selected} onSelect={onSelect} />}
     >
       <div className="flex h-full min-h-0 flex-col">

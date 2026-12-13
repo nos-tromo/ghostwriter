@@ -16,7 +16,7 @@
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.0",
-    "@infra/ui": "https://codeload.github.com/nos-tromo/infra-ui/tar.gz/1ed573b1d70694591ce093f24b50e10b1aa5ef5f",
+    "@infra/ui": "https://codeload.github.com/nos-tromo/infra-ui/tar.gz/d967cc096727a673d60b2d9272189309bbc407f2",
     "@tanstack/react-query": "^5.108.4",
     "hast-util-from-html-isomorphic": "^2.0.0",
     "highlight.js": "~11.12.0",
