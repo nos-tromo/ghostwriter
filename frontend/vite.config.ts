@@ -10,6 +10,11 @@ export default defineConfig({
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
+  build: {
+    // Vite inlines an asset under 4 kB as a data URL, and one of KaTeX's fonts
+    // is that small. The CSP loads fonts only from the app (font-src 'self').
+    assetsInlineLimit: 0,
+  },
   server: {
     port: 5173,
     strictPort: true,

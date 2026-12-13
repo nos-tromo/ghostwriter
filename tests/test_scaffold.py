@@ -196,6 +196,17 @@ def test_the_spa_lives_under_ghostwriter() -> None:
     assert "base: '/ghostwriter/'" in vite and "'/ghostwriter/api'" in vite
 
 
+def test_no_asset_is_inlined_into_the_build() -> None:
+    """The CSP loads a font only from the app (``font-src 'self'``), so the build inlines none as a data URL.
+
+    Vite inlines an asset under 4 kB by default, which one of KaTeX's fonts is.
+    """
+    vite = (ROOT / "frontend" / "vite.config.ts").read_text(encoding="utf-8")
+    headers = (ROOT / "frontend" / "nginx" / "security-headers.conf").read_text(encoding="utf-8")
+    assert "font-src 'self';" in headers
+    assert "assetsInlineLimit: 0" in vite
+
+
 def test_the_image_build_keeps_the_spas_lib() -> None:
     """``**/lib/`` keeps Python build output out of the context; the SPA's src/lib is let back in after it."""
     lines = [line.strip() for line in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()]

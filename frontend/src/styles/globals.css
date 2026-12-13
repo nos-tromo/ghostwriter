@@ -158,3 +158,14 @@ body {
   color: var(--color-foreground);
   font-family: var(--font-sans);
 }
+
+/* A formula set apart (KaTeX) is one line that does not wrap: wider than its
+   panel, it scrolls in its own box, as a table does. A box that scrolls one
+   way cuts the other, and KaTeX's struts reach a few pixels below its line, so
+   half of KaTeX's 1em margin is padding here: nothing of a deep formula is cut. */
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin: 0.5em 0;
+  padding: 0.5em 0;
+}

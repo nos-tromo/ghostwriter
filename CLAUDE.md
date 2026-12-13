@@ -193,6 +193,7 @@ context is, a ring, from the estimate stored with the last answer. Reference:
 | `frontend/src/components/` | chat list, conversation, trail, result cards, composer, retention note |
 | `frontend/src/components/AttachmentTiles.tsx` | the composer's tiles: uploading, processing (a clip: transcribing), ready, failed; preview and lightbox (a clip has neither: its icon only) |
 | `frontend/src/components/AttachmentImage.tsx` | a sent picture in the user's bubble, opening full size in a lightbox |
+| `frontend/src/components/MarkdownProse.tsx`, `lib/math.ts`, `lib/rehypeMath.ts` | an answer's Markdown as prose: raw HTML shown as text, code highlighted, links only to the web and mail, no image loaded; formulas (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`) taken out before the Markdown parser runs (`liftMath`: never in code, never a `$5 und $10`, never one still open) and set by KaTeX after it (`rehypeMath`: untrusted, so no link, image, class or style; as written where KaTeX cannot read one, in code, in attributes and in a link's text, and where it would not stay in its own box: each part clips what it holds, and a length beyond 100 em or a line break pulling upward is refused; each formula set once and kept, and an answer parsed again only when its text changes, so a long chat stays fluid while an answer is written) |
 | `frontend/src/components/NoticeLines.tsx` | an answer's notices as lines under it, Continue on the latest `answer_cut` |
 | `frontend/src/components/SummaryDivider.tsx` | the divider after the message the summary ends at, opening to the summary |
 | `frontend/src/components/ContextNote.tsx`, `hooks/useContextUse.ts`, `lib/context.ts` | the composer's note, one line for the state that matters most (no room with reasoning, offering to turn it off; trimmed and still nearly full; nearly full, "will soon be summarised" with summaries on; trimmed for this answer alone; thinned), with a New chat button only where a trim lasts, or when nearly full with summaries off; the ring's ratio from the last answer's estimate, `NEAR_FULL_RATIO` |
@@ -213,7 +214,8 @@ context is, a ring, from the estimate stored with the last answer. Reference:
   `(owner, chat_id, file_id)`, and every workbench call carries that chat's `X-Session-Id`.
 - Code runs only in workbench.
 - Inference goes only through `OPENAI_API_BASE`, with `X-Cache-Scope` and `X-Request-ID`.
-- Nothing is fetched at runtime: no CDN; the highlighting languages are bundled.
+- Nothing is fetched at runtime: no CDN; the highlighting languages, and KaTeX
+  with its fonts, are bundled.
 - Audit records references only; an action whose event cannot be written does
   not happen (fail closed).
 - Logs hold ids, counts, statuses and tokens, never content, file names or a
@@ -435,6 +437,9 @@ strict; lines are 120 characters.
 - `tests/test_scaffold.py` checks the text of `docker/compose.yaml`, the
   `Makefile`, nginx, Vite's `base` and `.env.example` (its tag comments,
   lines under 80 characters).
+- The CSP's `font-src 'self'` (`frontend/nginx/security-headers.conf`) and
+  `assetsInlineLimit: 0` in `frontend/vite.config.ts`: Vite would inline a
+  font under 4 kB as a data URL, which the CSP refuses.
 - A setting: `load_settings` in `config.py`, `.env.example`, `docs/configuration.md`.
 - The notice codes: `schemas.NoticeCode` (the backend's `notices.NOTICE_CODES`
   follows it), `NoticeCode` in `frontend/src/api/types.ts`, `NOTICE_CODES` in
