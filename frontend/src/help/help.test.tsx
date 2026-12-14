@@ -38,6 +38,13 @@ describe('the guide', () => {
     expect(Math.min(...headings(de))).toBe(2)
   })
 
+  it.each(LANGS)('starts every list item and table cell with a capital letter in %s', (lang) => {
+    const lines = GUIDES[lang].split('\n')
+    const items = lines.flatMap((line) => /^\s*(?:-|\d+\.) +(.+)/.exec(line)?.[1] ?? [])
+    const cells = lines.filter((line) => /^\| /.test(line)).flatMap((line) => line.split(' | '))
+    expect([...items, ...cells].filter((text) => /^[|*„“\s]*\p{Ll}/u.test(text))).toEqual([])
+  })
+
   // Bold is for the UI's own words and nothing else, so a renamed control fails here.
   it.each(LANGS)('names every control as the UI does in %s', (lang) => {
     const words = new Set([...Object.values(catalogs[lang]), ...PORTAL[lang]])

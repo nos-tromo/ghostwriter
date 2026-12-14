@@ -19,8 +19,8 @@ the form, for example: a table with three columns.
 All chats are listed on the left, the last one used at the top. Ghostwriter takes
 the title from your first message. Point at a chat and click the three dots:
 
-- **Rename**: change the title and save it with Enter.
-- **Delete**: removes the chat and its files for good.
+- **Rename**: Change the title and save it with Enter.
+- **Delete**: Removes the chat and its files for good.
 
 Each chat stands alone. The model knows neither your other chats nor their files.
 Start a new chat for a new topic.
@@ -56,8 +56,8 @@ Ghostwriter takes these files:
 |---|---|
 | Documents | PDF, Word, PowerPoint, OpenDocument, text, email (`.eml`) |
 | Tables and data | Excel, CSV, JSON |
-| Pictures | photos, scans, screenshots, if the model can read pictures |
-| Video and audio | if transcription is available; preparing them takes longer |
+| Pictures | Photos, scans, screenshots, if the model can read pictures |
+| Video and audio | If transcription is available; preparing them takes longer |
 
 Save old Office formats (`.doc`, `.xls`, `.ppt`) as `.docx`, `.xlsx` or `.pptx`
 first.
@@ -76,9 +76,9 @@ read or calculated. This is how you check what the answer is based on.
 Finished files are below the answer once it is complete. Click the file name to
 save one. Some examples of tasks:
 
-- an analysis of a table, with a chart
-- a filled-in Word or Excel template that you attached
-- a presentation, with your own slide master if you like. Ghostwriter first
+- An analysis of a table, with a chart
+- A filled-in Word or Excel template that you attached
+- A presentation, with your own slide master if you like. Ghostwriter first
   suggests an outline for it. Agree to it, or say what to change.
 
 ## Dictating
@@ -138,7 +138,7 @@ one.
 |---|---|
 | **Send** cannot be clicked | There is no text and no file yet, or a file is still being prepared. |
 | The paper clip or the microphone is missing | This function is not set up here. |
-| “was not read for this answer” | Ask the model explicitly to read the file. |
+| A file “was not read for this answer” | Ask the model explicitly to read the file. |
 | “The tools could not be reached for this answer” | Wait a minute, then click **Try again**. |
 | “This request does not fit in the context window” | Shorten the message, or start a new chat. |
 | **Expired** | The file was deleted. Attach it again, or have the result made again. |

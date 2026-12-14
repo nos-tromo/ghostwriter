@@ -1,154 +1,173 @@
-## Wofür ist Ghostwriter?
+## Überblick
 
-Ghostwriter ist ein Chatassistent. Sie stellen Fragen oder geben Aufträge, ein
-KI-Modell antwortet. Je nach Einrichtung arbeitet es auch mit Ihren Dateien: Es
-liest sie, rechnet damit und erstellt Tabellen, Dokumente oder Präsentationen.
+Ghostwriter ist ein Chatassistent, der Ihre Fragen beantwortet und Aufträge
+ausführt. Die Antworten erstellt ein KI-Modell. Je nach Einrichtung kann
+Ghostwriter auch Ihre Dateien auswerten, Berechnungen durchführen und Tabellen,
+Dokumente oder Präsentationen erstellen.
 
 ## Erste Schritte
 
-1. Klicken Sie links neben **Chats** auf das Plus (**Neuer Chat**).
-2. Schreiben Sie unten in das Feld **Nachricht schreiben**, was Sie brauchen.
-3. Klicken Sie auf **Senden** oder drücken Sie die Eingabetaste. Eine neue Zeile
-   beginnen Sie mit Umschalt und Eingabetaste.
-4. Lesen Sie die Antwort, und fragen Sie im selben Chat nach.
+1. Klicken Sie in der Seitenleiste neben **Chats** auf das Pluszeichen (**Neuer
+   Chat**).
+2. Geben Sie Ihr Anliegen in das Feld **Nachricht schreiben** ein.
+3. Klicken Sie auf **Senden** oder drücken Sie die Eingabetaste. Mit der
+   Tastenkombination Umschalt+Eingabe fügen Sie einen Zeilenumbruch ein.
+4. Lesen Sie die Antwort und stellen Sie Rückfragen im selben Chat.
 
-Je genauer der Auftrag, desto besser die Antwort. Nennen Sie das Ziel, den
-Umfang und die Form, zum Beispiel: eine Tabelle mit drei Spalten.
+Je genauer Sie Ihr Anliegen beschreiben, desto besser fällt die Antwort aus.
+Nennen Sie Ziel, Umfang und gewünschte Form, zum Beispiel eine Tabelle mit drei
+Spalten.
 
 ## Chats verwalten
 
-Alle Chats stehen links, der zuletzt benutzte oben. Den Titel übernimmt
-Ghostwriter aus Ihrer ersten Nachricht. Zeigen Sie auf einen Chat und klicken
-Sie auf die drei Punkte:
+In der Seitenleiste sind alle Chats aufgeführt. Der zuletzt verwendete steht
+oben. Den Titel übernimmt Ghostwriter aus Ihrer ersten Nachricht. Wenn Sie den
+Mauszeiger auf einen Chat bewegen, erscheinen drei Punkte. Ein Klick darauf
+öffnet ein Menü mit zwei Funktionen:
 
-- **Umbenennen**: Titel ändern und mit der Eingabetaste speichern.
-- **Löschen**: entfernt den Chat und seine Dateien endgültig.
+- **Umbenennen**: Titel ändern und mit der Eingabetaste speichern
+- **Löschen**: Chat und zugehörige Dateien endgültig entfernen
 
-Jeder Chat steht für sich. Das Modell kennt weder Ihre anderen Chats noch deren
-Dateien. Beginnen Sie für ein neues Thema einen neuen Chat.
+Jeder Chat ist eigenständig. Das Modell kennt weder Ihre anderen Chats noch
+deren Dateien. Beginnen Sie für jedes neue Thema einen neuen Chat.
 
 ## Mit Antworten arbeiten
 
-- **Stopp** beendet eine Antwort. Was schon geschrieben ist, bleibt stehen.
-- **Antwort kopieren** übernimmt den Text in die Zwischenablage.
+- **Stopp** bricht eine Antwort ab. Der bis dahin erstellte Text bleibt
+  erhalten.
+- **Antwort kopieren** kopiert den Text in die Zwischenablage.
 - **Neu erzeugen** ersetzt die letzte Antwort durch eine neue.
-- **Weiter** setzt eine Antwort fort, die an der Längengrenze abbrach.
+- **Weiter** setzt eine Antwort fort, die wegen der Längenbegrenzung abgebrochen
+  wurde.
 
-Sie können während einer Antwort in einen anderen Chat wechseln, sie wird
-weitergeschrieben. Text im Eingabefeld, den Sie noch nicht gesendet haben, geht
-beim Wechsel verloren. Schließen Sie die Seite oder laden Sie sie neu, endet auch
-die Antwort an dieser Stelle. Mit **Neu erzeugen** lassen Sie sie noch einmal
-schreiben.
+Während eine Antwort erstellt wird, können Sie in einen anderen Chat wechseln.
+Die Antwort wird im Hintergrund fertiggestellt. Text, den Sie noch nicht
+gesendet haben, geht beim Wechsel jedoch verloren. Wenn Sie die Seite neu laden
+oder schließen, wird die Antwort abgebrochen. Über **Neu erzeugen** lassen Sie
+sie erneut erstellen.
 
-Eine gesendete Nachricht lässt sich nicht ändern. Schreiben Sie stattdessen eine
-neue, die sie berichtigt.
+Gesendete Nachrichten lassen sich nicht nachträglich ändern. Senden Sie bei
+Bedarf eine weitere Nachricht mit der Korrektur.
 
 ## Dateien anhängen
 
-Sehen Sie links im Eingabefeld eine Büroklammer, können Sie Dateien anhängen:
+Wird links im Eingabefeld eine Büroklammer angezeigt, können Sie Dateien
+anhängen:
 
-1. Klicken Sie auf die Büroklammer (**Dateien anhängen**), ziehen Sie die Dateien
-   in den Chat oder fügen Sie sie in das Eingabefeld ein.
-2. Warten Sie, bis die Dateien bereit sind. Zeigen Sie auf eine Datei, erscheint
-   ein X, mit dem Sie sie wieder herausnehmen.
-3. Schreiben Sie dazu, was damit geschehen soll, und senden Sie die Nachricht.
+1. Klicken Sie auf die Büroklammer (**Dateien anhängen**) und wählen Sie die
+   Dateien aus. Alternativ ziehen Sie die Dateien in den Chat oder fügen sie in
+   das Eingabefeld ein.
+2. Warten Sie, bis die Dateien bereit sind. Um eine Datei wieder zu entfernen,
+   bewegen Sie den Mauszeiger darauf und klicken auf das X.
+3. Beschreiben Sie, was mit den Dateien geschehen soll, und senden Sie die
+   Nachricht.
 
-Ghostwriter nimmt diese Dateien an:
+Folgende Dateien werden unterstützt:
 
-| Art | Beispiele |
+| Art | Formate |
 |---|---|
-| Dokumente | PDF, Word, PowerPoint, OpenDocument, Text, E-Mail (`.eml`) |
+| Dokumente | PDF, Word, PowerPoint, OpenDocument, Textdateien, E-Mails (`.eml`) |
 | Tabellen und Daten | Excel, CSV, JSON |
-| Bilder | Fotos, Scans, Bildschirmfotos, wenn das Modell Bilder lesen kann |
-| Video und Audio | wenn die Transkription verfügbar ist; die Vorbereitung dauert länger |
+| Bilder | Fotos, Scans und Screenshots, sofern das Modell Bilder verarbeiten kann |
+| Audio und Video | Gängige Formate wie MP3, WAV, MP4 und MOV, sofern die Transkription verfügbar ist |
 
-Alte Office-Formate (`.doc`, `.xls`, `.ppt`) speichern Sie vorher als `.docx`,
+Die Vorbereitung von Audio- und Videodateien dauert länger. Dateien in älteren
+Office-Formaten (`.doc`, `.xls`, `.ppt`) speichern Sie vorab als `.docx`,
 `.xlsx` oder `.pptx`.
 
-Die Dateien bleiben im Chat, bis sie ablaufen. Für weitere Fragen im selben Chat
-hängen Sie sie nicht noch einmal an. Trägt ein Dokument die Warnung **Nur in
-Teilen lesbar**, ist es zu lang, um es auf einmal zu lesen. Fragen Sie dann nach
-einem Thema oder nennen Sie die Seiten.
+Angehängte Dateien stehen im gesamten Chat zur Verfügung, bis sie ablaufen. Für
+weitere Fragen müssen Sie sie nicht erneut anhängen. Trägt ein Dokument den
+Hinweis **Nur in Teilen lesbar**, ist es zu umfangreich, um auf einmal gelesen
+zu werden. Beschränken Sie Ihre Frage in diesem Fall auf ein Thema oder
+bestimmte Seiten.
 
-## Schritte und Ergebnisse
+## Arbeitsschritte und Ergebnisse
 
-Arbeitet das Modell mit Dateien, sehen Sie die Schritte über der Antwort. Später
-öffnen Sie sie mit einem Klick auf die Zahl der Schritte. Ein Klick auf einen
-Schritt zeigt, was gelesen oder gerechnet wurde. So prüfen Sie, worauf sich die
+Arbeitet das Modell mit Dateien, werden die einzelnen Schritte über der Antwort
+angezeigt. Nach Abschluss der Antwort blenden Sie sie mit einem Klick auf die
+Anzahl der Schritte wieder ein. Klicken Sie auf einen Schritt, um zu sehen, was
+gelesen oder berechnet wurde. So können Sie nachvollziehen, worauf sich die
 Antwort stützt.
 
-Fertige Dateien stehen unter der Antwort, sobald sie vollständig ist. Klicken Sie
-auf den Dateinamen, um sie zu speichern. Einige Beispiele für Aufträge:
+Erstellte Dateien erscheinen unter der Antwort, sobald diese vollständig ist.
+Klicken Sie auf den Dateinamen, um eine Datei herunterzuladen. Mögliche Aufträge
+sind zum Beispiel:
 
-- eine Auswertung einer Tabelle mit Diagramm
-- eine ausgefüllte Word- oder Excel-Vorlage, die Sie angehängt haben
-- eine Präsentation, auf Wunsch mit Ihrem Folienmaster. Ghostwriter schlägt dafür
-  zuerst eine Gliederung vor. Stimmen Sie zu, oder nennen Sie Änderungen.
+- Auswertung einer Tabelle mit Diagramm
+- Ausfüllen einer angehängten Word- oder Excel-Vorlage
+- Erstellung einer Präsentation, auf Wunsch mit Ihrem Folienmaster
+
+Vor der Erstellung einer Präsentation schlägt Ghostwriter eine Gliederung vor.
+Bestätigen Sie diese oder nennen Sie Ihre Änderungswünsche.
 
 ## Diktieren
 
-Sehen Sie im Eingabefeld ein Mikrofon, können Sie sprechen statt tippen:
+Wird im Eingabefeld ein Mikrofon angezeigt, können Sie Ihre Nachricht diktieren:
 
-1. Klicken Sie auf das Mikrofon (**Diktieren**) und erlauben Sie dem Browser den
-   Zugriff.
-2. Sprechen Sie. Daneben steht, wie viele Sekunden noch bleiben.
+1. Klicken Sie auf das Mikrofonsymbol (**Diktieren**) und gestatten Sie dem
+   Browser den Zugriff auf Ihr Mikrofon.
+2. Sprechen Sie Ihren Text. Die verbleibende Aufnahmezeit wird daneben in
+   Sekunden angezeigt.
 3. Klicken Sie auf **Diktat beenden**. Der Text erscheint im Eingabefeld.
-4. Prüfen Sie den Text, und senden Sie ihn.
+4. Prüfen Sie den Text und senden Sie die Nachricht.
 
-## Gründlicher nachdenken lassen
+## Reasoning verwenden
 
-Das Gehirn-Symbol neben **Senden** schaltet das Reasoning ein und aus. Ist es an,
-denkt das Modell vor der Antwort nach. Das hilft bei schwierigen Aufgaben, dauert
-aber länger. Der Schalter gilt für die nächsten Nachrichten im offenen Chat. Wenn
-Sie einen Chat öffnen, ist er aus.
+Über das Gehirnsymbol neben **Senden** schalten Sie das Reasoning ein oder aus.
+Ist es eingeschaltet, durchdenkt das Modell die Aufgabe, bevor es antwortet. Das
+ist bei anspruchsvollen Aufgaben hilfreich, verlängert jedoch die Antwortzeit.
+Die Einstellung gilt für die folgenden Nachrichten im geöffneten Chat. Beim
+Öffnen eines Chats ist das Reasoning ausgeschaltet.
 
 ## Lange Chats
 
-Das Modell kann nur eine begrenzte Menge Text auf einmal lesen. Nach der ersten
-Antwort zeigt ein Ring neben dem Gehirn-Symbol, wie viel davon belegt ist. Wird es
-eng, steht ein Hinweis über dem Eingabefeld.
+Das Modell kann nur eine begrenzte Textmenge auf einmal verarbeiten. Nach der
+ersten Antwort zeigt ein Ring neben dem Gehirnsymbol an, wie viel davon bereits
+belegt ist. Wird der Platz knapp, erscheint über dem Eingabefeld ein Hinweis.
 
-Je nach Einrichtung fasst Ghostwriter ältere Nachrichten dann zusammen. An dieser
-Stelle erscheint die Zeile „Ältere Nachrichten zusammengefasst“. Ein Klick darauf
-zeigt, was das Modell von den Nachrichten darüber noch weiß. Fehlt etwas
-Wichtiges, schreiben Sie es noch einmal.
+Je nach Einrichtung fasst Ghostwriter ältere Nachrichten dann automatisch
+zusammen. An der entsprechenden Stelle im Chat erscheint die Zeile „Ältere
+Nachrichten zusammengefasst“. Klicken Sie darauf, um zu sehen, welche Inhalte
+der vorherigen Nachrichten dem Modell noch vorliegen. Fehlt eine wichtige
+Angabe, teilen Sie sie erneut mit.
 
-## Den Zweck angeben
+## Zweck angeben
 
-Steht oben in der Kopfzeile **Zweck erforderlich**, geben Sie an, wofür Sie die
-App benutzen:
+Wird in der Kopfzeile **Zweck erforderlich** angezeigt, geben Sie an, zu welchem
+Zweck Sie Ghostwriter nutzen:
 
 1. Klicken Sie auf **Zweck erforderlich**.
-2. Tragen Sie ein **Aktenzeichen**, eine **Begründung** oder beides ein.
+2. Geben Sie ein **Aktenzeichen**, eine **Begründung** oder beides ein.
 3. Klicken Sie auf **Speichern**.
 
-Der Zweck gilt für alle weiteren Anfragen und wird mit ihnen protokolliert. Ändern
-Sie ihn, wenn Sie an etwas anderem weiterarbeiten. Fehlt das Feld, ist keine
-Angabe nötig.
+Der Zweck gilt für alle nachfolgenden Anfragen und wird mit ihnen protokolliert.
+Passen Sie ihn an, sobald Sie an einem anderen Vorgang arbeiten. Wird das Feld
+nicht angezeigt, ist keine Angabe erforderlich.
 
-## Gut zu wissen
+## Hinweise zur Nutzung
 
-- Prüfen Sie jede Antwort. Das KI-Modell kann sich irren und klingt dabei
-  überzeugend. Vergleichen Sie Namen, Zahlen und Zitate mit der Quelle.
-- Ghostwriter sieht nicht im Internet nach. Aktuelle Informationen geben Sie ihm
-  als Text oder Datei mit.
-- Andere Nutzerinnen und Nutzer sehen Ihre Chats in der App nicht.
-- Was Ghostwriter nach welcher Zeit automatisch löscht, steht unter dem
-  Eingabefeld. Weiterschreiben verlängert die Frist nicht. Speichern Sie
-  Ergebnisse, die Sie behalten wollen, rechtzeitig bei sich.
+- Prüfen Sie jede Antwort. Das KI-Modell kann sich irren, auch wenn die Antwort
+  überzeugend klingt. Gleichen Sie insbesondere Namen, Zahlen und Zitate mit der
+  Quelle ab.
+- Ghostwriter recherchiert nicht im Internet. Stellen Sie aktuelle Informationen
+  als Text oder Datei bereit.
+- Andere Nutzerinnen und Nutzer können Ihre Chats in der App nicht einsehen.
+- Unter dem Eingabefeld ist angegeben, was Ghostwriter nach welcher Frist
+  automatisch löscht. Neue Nachrichten verlängern diese Frist nicht. Laden Sie
+  Ergebnisse, die Sie weiterhin benötigen, rechtzeitig herunter.
 
-## Wenn etwas nicht klappt
+## Hilfe bei Problemen
 
-| Was Sie sehen | Was Sie tun können |
+| Problem | Lösung |
 |---|---|
-| **Senden** lässt sich nicht anklicken | Es fehlt ein Text oder eine Datei, oder eine Datei wird noch vorbereitet. |
-| Die Büroklammer oder das Mikrofon fehlt | Diese Funktion ist hier nicht eingerichtet. |
-| „wurde für diese Antwort nicht gelesen“ | Bitten Sie das Modell ausdrücklich, die Datei zu lesen. |
-| „Die Werkzeuge waren für diese Antwort nicht erreichbar“ | Warten Sie eine Minute, und klicken Sie auf **Erneut versuchen**. |
-| „Diese Anfrage passt nicht ins Kontextfenster“ | Kürzen Sie die Nachricht, oder beginnen Sie einen neuen Chat. |
-| **Abgelaufen** | Die Datei wurde gelöscht. Hängen Sie sie noch einmal an, oder lassen Sie das Ergebnis neu erstellen. |
-| „Etwas ist schiefgelaufen“ | Klicken Sie auf **Neu erzeugen**, oder senden Sie die Nachricht noch einmal. |
+| **Senden** lässt sich nicht anklicken | Geben Sie einen Text ein oder hängen Sie eine Datei an. Wird eine Datei noch vorbereitet, warten Sie, bis der Vorgang abgeschlossen ist. |
+| Die Büroklammer oder das Mikrofon fehlt | Die Funktion ist in Ihrer Umgebung nicht eingerichtet. |
+| Eine Datei „wurde für diese Antwort nicht gelesen“ | Bitten Sie das Modell ausdrücklich, die Datei zu lesen. |
+| „Die Werkzeuge waren für diese Antwort nicht erreichbar“ | Warten Sie eine Minute und klicken Sie auf **Erneut versuchen**. |
+| „Diese Anfrage passt nicht ins Kontextfenster“ | Kürzen Sie die Nachricht oder beginnen Sie einen neuen Chat. |
+| Eine Datei ist als **Abgelaufen** gekennzeichnet | Die Datei wurde gelöscht. Hängen Sie sie erneut an oder lassen Sie das Ergebnis neu erstellen. |
+| „Etwas ist schiefgelaufen“ | Klicken Sie auf **Neu erzeugen** oder senden Sie die Nachricht erneut. |
 
-Kommen Sie nicht weiter, wenden Sie sich an den Support. Den Kontakt finden Sie
-auf der Startseite unter **Problem melden**. Zur Startseite kommen Sie oben
-links über **Übersicht**.
+Besteht das Problem weiterhin, wenden Sie sich an den Support. Die
+Kontaktmöglichkeit finden Sie auf der Startseite unter **Problem melden**. Zur
+Startseite gelangen Sie oben links über **Übersicht**.
