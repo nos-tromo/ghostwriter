@@ -197,6 +197,7 @@ context is, a ring, from the estimate stored with the last answer. Reference:
 | `frontend/src/components/NoticeLines.tsx` | an answer's notices as lines under it, Continue on the latest `answer_cut` |
 | `frontend/src/components/SummaryDivider.tsx` | the divider after the message the summary ends at, opening to the summary |
 | `frontend/src/components/ContextNote.tsx`, `hooks/useContextUse.ts`, `lib/context.ts` | the composer's note, one line for the state that matters most (no room with reasoning, offering to turn it off; trimmed and still nearly full; nearly full, "will soon be summarised" with summaries on; trimmed for this answer alone; thinned), with a New chat button only where a trim lasts, or when nearly full with summaries off; the ring's ratio from the last answer's estimate, `NEAR_FULL_RATIO` |
+| `frontend/src/help/` | the user guide (`de.md`, `en.md`) behind the header's question mark (`AppHelp`, in `AppShell`'s `help` slot); `/ghostwriter/#help` opens it, and the portal (edge-plane) links there |
 | `frontend/src/i18n/` | en and de with key parity; German uses "Sie" |
 | `frontend/nginx/` | sub-path, the stream, body caps, security headers |
 
@@ -419,6 +420,12 @@ strict; lines are 120 characters.
 
 ## What changes together
 
+- What a user sees or does, and the user guide: `frontend/src/help/de.md` and
+  `en.md`, in the same PR. It is written for users, not operators. Bold marks the
+  UI's own words and quotation marks its messages; `help.test.tsx` checks both
+  against the catalogs, and the two files for the same outline. State no limit or
+  period that a host can set, and word what a deployment may lack (files,
+  dictation, summaries) so.
 - A body cap: `ghostwriter/body_limit.py` and `client_max_body_size` in
   `frontend/nginx/default.conf`.
 - An image cap (`GHOSTWRITER_MAX_IMAGES`, `agent/images.py`, `vision.py`):

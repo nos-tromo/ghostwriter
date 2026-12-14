@@ -10,6 +10,10 @@ export const en = {
   'appheader.sign_out': 'Sign out',
   'appheader.sidebar_toggle': 'Toggle sidebar',
 
+  // help (the guide itself: src/help/en.md)
+  'help.title': 'User guide',
+  'help.close': 'Close',
+
   // chat list
   'chat.list': 'Chats',
   'chat.list_empty': 'No chats yet.',

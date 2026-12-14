@@ -12,6 +12,10 @@ export const de: Strings = {
   'appheader.sign_out': 'Abmelden',
   'appheader.sidebar_toggle': 'Seitenleiste ein- oder ausblenden',
 
+  // help (the guide itself: src/help/de.md)
+  'help.title': 'Anleitung',
+  'help.close': 'Schließen',
+
   // chat list
   'chat.list': 'Chats',
   'chat.list_empty': 'Noch keine Chats.',
